@@ -10,7 +10,6 @@ import net.minecraft.client.Minecraft;
 
 import com.sbancuz.offscreen.window.MainWindow;
 import com.sbancuz.offscreen.window.Window;
-import com.sbancuz.offscreen.window.input.InputRouter;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -20,7 +19,6 @@ public class Driver {
     public static final Driver INSTANCE = new Driver();
 
     private final Map<Integer, Window> windows = new ConcurrentHashMap<>();
-    private final InputRouter router = new InputRouter(windows);
     public final MainWindow mainWindow = new MainWindow();
 
     @SubscribeEvent
@@ -52,7 +50,6 @@ public class Driver {
 
     public void removeWindow(final Window window) {
         if (!windows.containsKey(window.getId())) return;
-        router.releaseIfOwner(window);
         windows.remove(window.getId());
     }
 

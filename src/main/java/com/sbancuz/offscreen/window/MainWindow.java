@@ -69,16 +69,17 @@ public final class MainWindow {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onDrawScreenPost(final GuiScreenEvent.DrawScreenEvent.Post event) {
         if (event.gui != screen() || !isInWorld()) return;
-        final int key = moveKey.getKeyCode();
-        final boolean down = Display.isActive() && key > 0 && Keyboard.isKeyDown(key);
+        final boolean down = Display.isActive() && isMoveKeyDown();
         movePending |= down && !moveDown;
         moveDown = down;
     }
 
     // ================================================================== moving screens between windows
 
-    public boolean isMoveKey(final int keyCode) {
-        return keyCode == moveKey.getKeyCode();
+    /** Returns whether the move key is down in the window whose input is current. */
+    public boolean isMoveKeyDown() {
+        final int key = moveKey.getKeyCode();
+        return key > 0 && Keyboard.isKeyDown(key);
     }
 
     /** To a new hosted window: no displayGuiScreen, no onGuiClosed, no packet. */

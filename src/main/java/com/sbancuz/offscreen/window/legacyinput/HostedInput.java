@@ -1,4 +1,4 @@
-package com.sbancuz.offscreen.window.input;
+package com.sbancuz.offscreen.window.legacyinput;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
@@ -21,15 +21,15 @@ import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
 /**
  * A hosted window's lwjgl input: its own {@link Mouse} event queue, pointer and held buttons, and its own
  * {@link Keyboard} event queue. The window records its SDL events here the way lwjgl3ify records the main window's;
- * inside the scope these are the live lwjgl state, so a hosted screen's own {@code handleInput()} (and the hooks
- * MUI2 and NEI patch into it), and anything polling {@code Mouse}/{@code Keyboard} while drawing, sees this window
- * exactly as a main-window screen sees the main window.
+ * inside the scope these are the live lwjgl state, so a hosted screen's own {@code handleInput()} (and the hooks MUI2
+ * and NEI patch into it), and anything polling {@code Mouse}/{@code Keyboard} while drawing, sees this window exactly
+ * as a main-window screen sees the main window.
  * <p>
  * lwjgl3ify keeps the mouse in private statics of a class no transformer may touch, so they are swapped through
  * reflection, resolved and checked once.
  */
 @Lwjgl3Aware
-public final class HostedInput implements Scope {
+final class HostedInput implements Scope {
 
     /** The mouse statics that make up one window's input; the pointer comes first. */
     private static final String[] MOUSE_FIELD_NAMES = { "x", "y", "latestX", "latestY", "lastEventX", "lastEventY",
@@ -41,6 +41,11 @@ public final class HostedInput implements Scope {
 
     /** Null when lwjgl3ify's Mouse has another layout: hosted windows then get keyboard input only. */
     private static final Field[] MOUSE_FIELDS = resolveMouseFields();
+    /**
+     * Offscreen compiles against an lwjgl3ify with {@code WindowInput}, and that release lacks
+     * {@code TextFieldHandler.textBuffer}.
+     */
+    private static final Field TEXT_BUFFER = resolveTextBuffer();
 
     private final Object[] windowMouse;
     private final Object[] mainMouse = new Object[MOUSE_FIELD_NAMES.length];
@@ -121,8 +126,8 @@ public final class HostedInput implements Scope {
     /**
      * Hands the recorded key and text events to lwjgl3ify's listeners, inside the scope so the hosted screen is
      * {@code currentScreen}. Committed text a text field took then also arrives as key-less character events, as
-     * lwjgl3ify sends it in the main window; hosted windows always have SDL text input on, the main window only
-     * while a text field is focused, so text nobody took is not sent as characters.
+     * lwjgl3ify sends it in the main window; hosted windows always have SDL text input on, the main window only while a
+     * text field is focused, so text nobody took is not sent as characters.
      */
     public void deliverListenerEvents() {
         Object event;
@@ -132,11 +137,20 @@ public final class HostedInput implements Scope {
                 continue;
             }
             final InputEvents.TextEvent text = (InputEvents.TextEvent) event;
-            final int buffered = TextFieldHandler.textBuffer.length();
+            final int buffered = readTextBufferLength();
             InputEvents.injectTextEvent(text);
-            if (TextFieldHandler.textBuffer.length() == buffered) continue;
+            if (readTextBufferLength() == buffered) continue;
             text.text.codePoints()
                 .forEachOrdered(c -> Keyboard.addCharEvent(Keyboard.KEY_NONE, c));
+        }
+    }
+
+    private static int readTextBufferLength() {
+        if (TEXT_BUFFER == null) return 0;
+        try {
+            return ((CharSequence) TEXT_BUFFER.get(null)).length();
+        } catch (final IllegalAccessException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -180,6 +194,18 @@ public final class HostedInput implements Scope {
             return fields;
         } catch (final ReflectiveOperationException | RuntimeException e) {
             Offscreen.LOG.error("[Offscreen] unexpected lwjgl3ify Mouse layout; hosted windows get no mouse input", e);
+            return null;
+        }
+    }
+
+    private static Field resolveTextBuffer() {
+        try {
+            final Field field = TextFieldHandler.class.getDeclaredField("textBuffer");
+            field.setAccessible(true);
+            return field;
+        } catch (final NoSuchFieldException | SecurityException e) {
+            Offscreen.LOG
+                .error("[Offscreen] unexpected lwjgl3ify TextFieldHandler layout; hosted windows get no characters", e);
             return null;
         }
     }
