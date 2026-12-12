@@ -10,8 +10,14 @@ import com.sbancuz.offscreen.window.legacyinput.LegacyWindowInput;
  */
 public interface HostedWindowInput extends Scope {
 
+    /** Returns the implementation for the loaded lwjgl3ify, without loading the other implementation. */
     static HostedWindowInput create() {
-        return new LegacyWindowInput();
+        try {
+            Class.forName("me.eigenraven.lwjgl3ify.api.WindowInput", false, HostedWindowInput.class.getClassLoader());
+            return new Lwjgl3ifyWindowInput();
+        } catch (final ClassNotFoundException e) {
+            return new LegacyWindowInput();
+        }
     }
 
     void register(long sdlWindow);
