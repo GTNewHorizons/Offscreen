@@ -1,9 +1,12 @@
-package com.sbancuz.offscreen.window.input;
+package com.sbancuz.offscreen.window.legacyinput;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import javax.annotation.Nullable;
 
 import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDL_CommonEvent;
@@ -11,27 +14,47 @@ import org.lwjgl.sdl.SDL_EventFilter;
 import org.lwjgl.sdl.SDL_WindowEvent;
 import org.lwjglx.input.Keyboard;
 
-import com.sbancuz.offscreen.window.Window;
-
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
+/** Takes the SDL events of hosted windows from SDL's queue, so lwjgl3ify doesn't record them into the main window. */
 @Lwjgl3Aware
-public final class InputRouter {
+final class InputRouter {
 
-    private final Map<Integer, Window> windows;
+    private static @Nullable InputRouter instance;
+
+    private final Map<Integer, LegacyWindowInput> windows = new ConcurrentHashMap<>();
 
     private ByteBuffer savedKeyArray;
     private final List<Short> heldScancodes = new ArrayList<>();
-    private Window keyShadowOwner;
+    private LegacyWindowInput keyShadowOwner;
     private ByteBuffer shadowKeyArray;
 
-    public InputRouter(final Map<Integer, Window> windows) {
-        this.windows = windows;
+    private InputRouter() {
         final SDL_EventFilter filter = SDL_EventFilter.create(this::onSdlEvent);
         SDLEvents.SDL_SetEventFilter(filter, 0L);
     }
 
-    private void acquireKeyStateShadow(final Window owner) {
+    static InputRouter instance() {
+        if (instance == null) {
+            instance = new InputRouter();
+        }
+        return instance;
+    }
+
+    void add(final int windowId, final LegacyWindowInput window) {
+        windows.put(windowId, window);
+    }
+
+    void remove(final LegacyWindowInput window) {
+        if (keyShadowOwner == window) {
+            window.setFocused(false);
+            releaseKeyStateShadow();
+        }
+        windows.values()
+            .remove(window);
+    }
+
+    private void acquireKeyStateShadow(final LegacyWindowInput owner) {
         if (keyShadowOwner == owner) return;
         if (keyShadowOwner != null) {
             releaseKeyStateShadow();
@@ -67,13 +90,6 @@ public final class InputRouter {
         }
     }
 
-    public void releaseIfOwner(final Window owner) {
-        if (keyShadowOwner == owner) {
-            owner.setFocusState(false);
-            releaseKeyStateShadow();
-        }
-    }
-
     private boolean onSdlEvent(final long userdata, final long eventPtr) {
         if (windows.isEmpty()) return true;
 
@@ -90,14 +106,14 @@ public final class InputRouter {
         if (!relevant) return true;
 
         final int evWindowId = SDL_WindowEvent.nwindowID(eventPtr);
-        final Window window = windows.get(evWindowId);
+        final LegacyWindowInput window = windows.get(evWindowId);
         if (window == null) return true;
 
         if (type == SDLEvents.SDL_EVENT_WINDOW_FOCUS_GAINED) {
-            window.setFocusState(true);
+            window.setFocused(true);
             acquireKeyStateShadow(window);
         } else if (type == SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST) {
-            window.setFocusState(false);
+            window.setFocused(false);
             if (keyShadowOwner == window) releaseKeyStateShadow();
         }
 

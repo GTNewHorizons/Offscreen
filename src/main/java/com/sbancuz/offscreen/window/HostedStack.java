@@ -13,8 +13,8 @@ import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
 import com.sbancuz.offscreen.compat.ModCompat;
 import com.sbancuz.offscreen.integration.nei.NeiScope;
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
-import com.sbancuz.offscreen.window.input.HostedInput;
 
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
@@ -22,10 +22,9 @@ public class HostedStack extends ObjectArrayList<HostedScreen<?>> {
 
     private final ScopePipeline windowScopes;
 
-    /** {@code input} is the window's lwjgl input, live while any of its screens runs. */
-    public HostedStack(final HostedInput input) {
+    public HostedStack(final Scope inputScope) {
         windowScopes = ScopePipeline.builder()
-            .always(input)
+            .always(inputScope)
             .ifMod(ModCompat.NEI, () -> new NeiScope(this::resolveCurrentContainer))
             .build();
     }
