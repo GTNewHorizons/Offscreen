@@ -22,7 +22,6 @@ public final class Renderer {
     private int targetFps = OffscreenConfig.focusedFps;
     private int step = 1000 / targetFps;
     private long nextFrameMs = 0;
-    private int fpsCap;
 
     private final int colorInternalFormat;
 
@@ -54,18 +53,11 @@ public final class Renderer {
         return true;
     }
 
-    void setFpsCap(final int cap) {
-        fpsCap = Math.max(cap, 0);
-    }
-
-    public void setFocused(boolean focused) {
-        int newFps = focused ? OffscreenConfig.focusedFps : OffscreenConfig.unfocusedFps;
-        if (fpsCap > 0) newFps = Math.min(newFps, fpsCap);
-        if (targetFps != newFps) {
-            targetFps = newFps;
-            step = 1000 / targetFps;
-            nextFrameMs = 0;
-        }
+    public void setTargetFps(final int fps) {
+        if (targetFps == fps) return;
+        targetFps = fps;
+        step = 1000 / fps;
+        nextFrameMs = 0;
     }
 
     public void setClearColor(final float r, final float g, final float b, final float a) {
@@ -138,31 +130,27 @@ public final class Renderer {
         GL11.glPopAttrib();
     }
 
-    boolean hasTarget() {
+    public boolean hasTarget() {
         return framebuffer != 0;
     }
 
-    boolean targetMatches(final int width, final int height) {
-        return framebuffer != 0 && bufferWidth == width && bufferHeight == height;
-    }
-
-    int framebuffer() {
+    public int framebuffer() {
         return framebuffer;
     }
 
-    int colorTexture() {
+    public int colorTexture() {
         return colorTexture;
     }
 
-    int targetWidth() {
+    public int targetWidth() {
         return bufferWidth;
     }
 
-    int targetHeight() {
+    public int targetHeight() {
         return bufferHeight;
     }
 
-    long targetGeneration() {
+    public long targetGeneration() {
         return targetGeneration;
     }
 
@@ -219,7 +207,7 @@ public final class Renderer {
         return true;
     }
 
-    void resetGLContext() {
+    public void resetGLContext() {
         targetGeneration++;
         if (framebuffer != 0) {
             GL30.glDeleteFramebuffers(framebuffer);

@@ -2,7 +2,8 @@ package com.sbancuz.offscreen.window;
 
 import com.gtnewhorizons.angelica.sdlgpu.SDLGPUGate;
 
-interface PresentPath {
+/** Copies the texture that {@link Renderer} draws into to an SDL window. */
+public interface PresentPath {
 
     static PresentPath create() {
         return SDLGPUGate.isActive() ? new SdlGpuPresentPath() : new GlPresentPath();
@@ -16,13 +17,18 @@ interface PresentPath {
 
     boolean attach(long window);
 
-    /** 0 for no cap. */
-    int fpsCap();
+    boolean isVsynced();
 
     /** Returns false to skip this frame. */
     boolean beforeRender();
 
     void present(long window, Renderer source, int pixelWidth, int pixelHeight);
+
+    /**
+     * Call after the swap of Minecraft's main window. During the swap, Angelica's SDL GPU backend submits the draws of
+     * all windows.
+     */
+    void onFrameSubmitted();
 
     void awaitPresentation();
 

@@ -59,8 +59,6 @@ public class EarlyMixinsLoader implements IFMLLoadingPlugin, IEarlyMixinLoader {
             if (!loadedCoreMods.contains(ANGELICA_COREMOD)) {
                 throw new IllegalStateException("Offscreen requires Angelica on the client");
             }
-            mixins.add("SDLGPURenderBackendAccessor");
-            mixins.add("MinecraftFrameBoundary");
             mixins.add("MinecraftMixin");
         }
 

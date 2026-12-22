@@ -45,6 +45,18 @@ public class Driver {
         SessionRegistry.INSTANCE.tickAll();
     }
 
+    public void onFrameSubmitted() {
+        for (final Window w : windows.values()) {
+            w.onFrameSubmitted();
+        }
+    }
+
+    public void onShutdown() {
+        for (final Window w : windows.values()) {
+            w.awaitPresentation();
+        }
+    }
+
     public void trackWindow(final Window window) {
         if (windows.containsKey(window.getId())) return;
         windows.put(window.getId(), window);

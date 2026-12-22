@@ -12,8 +12,9 @@ import com.sbancuz.offscreen.Offscreen;
 
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
+/** Blits the window's texture in an OpenGL context that shares objects with Minecraft's context. */
 @Lwjgl3Aware
-final class GlPresentPath implements PresentPath {
+public final class GlPresentPath implements PresentPath {
 
     private ContextGL sharedContext;
 
@@ -50,8 +51,8 @@ final class GlPresentPath implements PresentPath {
     }
 
     @Override
-    public int fpsCap() {
-        return 0;
+    public boolean isVsynced() {
+        return false;
     }
 
     @Override
@@ -92,6 +93,9 @@ final class GlPresentPath implements PresentPath {
             GL32C.glDeleteSync(rendered);
         }
     }
+
+    @Override
+    public void onFrameSubmitted() {}
 
     @Override
     public void awaitPresentation() {

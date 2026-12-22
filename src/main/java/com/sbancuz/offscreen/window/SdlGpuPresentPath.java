@@ -1,5 +1,6 @@
 package com.sbancuz.offscreen.window;
 
+import java.lang.reflect.Field;
 import java.nio.IntBuffer;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Semaphore;
@@ -10,35 +11,36 @@ import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLGPU;
 import org.lwjgl.sdl.SDLSurface;
 import org.lwjgl.sdl.SDLVideo;
-import org.lwjgl.sdl.SDL_DisplayMode;
 import org.lwjgl.sdl.SDL_GPUBlitInfo;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.Platform;
 
 import com.gtnewhorizons.angelica.glsm.backend.BackendManager;
 import com.gtnewhorizons.angelica.sdlgpu.SDLGPUGate;
+import com.gtnewhorizons.angelica.sdlgpu.SDLGPURenderBackend;
 import com.gtnewhorizons.angelica.sdlgpu.device.Device;
+import com.gtnewhorizons.angelica.sdlgpu.device.Submits;
 import com.gtnewhorizons.angelica.sdlgpu.resource.ResourceManager;
 import com.gtnewhorizons.retrofuturabootstrap.MainStartOnFirstThread;
 import com.sbancuz.offscreen.Offscreen;
-import com.sbancuz.offscreen.mixins.early.SDLGPURenderBackendAccessor;
 
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.versioning.ArtifactVersion;
+import cpw.mods.fml.common.versioning.DefaultArtifactVersion;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 
+/** Blits the window's texture to an SDL GPU swapchain on SDL's main thread, after Angelica submits the frame. */
 @Lwjgl3Aware
-final class SdlGpuPresentPath implements PresentPath {
+public final class SdlGpuPresentPath implements PresentPath {
 
     private static final int[] NON_BLOCKING_MODES = { SDLGPU.SDL_GPU_PRESENTMODE_MAILBOX,
         SDLGPU.SDL_GPU_PRESENTMODE_IMMEDIATE };
 
-    private static final long SKIP_PRESENT_FLAGS = SDLVideo.SDL_WINDOW_HIDDEN | SDLVideo.SDL_WINDOW_MINIMIZED
-        | SDLVideo.SDL_WINDOW_OCCLUDED;
-
     private long device;
     private ResourceManager resources;
     private boolean fenceQueryInverted;
-    private int fpsCap;
+    private boolean isVsynced;
     private volatile boolean claimed;
 
     private final Semaphore inFlight = new Semaphore(1);
@@ -54,19 +56,33 @@ final class SdlGpuPresentPath implements PresentPath {
 
     @Override
     public boolean prepare() {
-        if (!(BackendManager.RENDER_BACKEND instanceof SDLGPURenderBackendAccessor accessor)) {
-            Offscreen.LOG.error("[Offscreen] SDLGPURenderBackendAccessor was not applied; cannot present");
-            return false;
-        }
         final Device gpu = SDLGPUGate.device();
         device = gpu.getDevice();
         if (device == 0L) {
             Offscreen.LOG.error("[Offscreen] Angelica's SDL GPU backend has no device");
             return false;
         }
-        resources = accessor.offscreen$getResourceManager();
+        try {
+            resources = findResourceManager((SDLGPURenderBackend) BackendManager.RENDER_BACKEND);
+        } catch (final ReflectiveOperationException e) {
+            Offscreen.LOG.error("[Offscreen] can't read the resource manager of this Angelica version", e);
+            return false;
+        }
         fenceQueryInverted = gpu.isFenceQueryInverted();
         return true;
+    }
+
+    private ResourceManager findResourceManager(final SDLGPURenderBackend backend) throws ReflectiveOperationException {
+        final ArtifactVersion firstWithGetter = new DefaultArtifactVersion("2.2.54");
+        final ArtifactVersion installed = Loader.instance()
+            .getIndexedModList()
+            .get("angelica")
+            .getProcessedVersion();
+        if (installed.compareTo(firstWithGetter) >= 0) return backend.getResourceManager();
+
+        final Field field = SDLGPURenderBackend.class.getDeclaredField("resourceManager");
+        field.setAccessible(true);
+        return (ResourceManager) field.get(backend);
     }
 
     @Override
@@ -104,16 +120,8 @@ final class SdlGpuPresentPath implements PresentPath {
                 return;
             }
         }
-        fpsCap = refreshRate(window);
-        Offscreen.LOG.info("[Offscreen] presenting with VSYNC, fps capped at {}", fpsCap > 0 ? fpsCap : "config");
-    }
-
-    private static int refreshRate(final long window) {
-        final int display = SDLVideo.SDL_GetDisplayForWindow(window);
-        if (display == 0) return 0;
-        final SDL_DisplayMode mode = SDLVideo.SDL_GetCurrentDisplayMode(display);
-        if (mode == null) return 0;
-        return Math.max((int) mode.refresh_rate(), 0);
+        isVsynced = true;
+        Offscreen.LOG.info("[Offscreen] presenting with VSYNC");
     }
 
     private static String presentModeName(final int mode) {
@@ -121,8 +129,8 @@ final class SdlGpuPresentPath implements PresentPath {
     }
 
     @Override
-    public int fpsCap() {
-        return fpsCap;
+    public boolean isVsynced() {
+        return isVsynced;
     }
 
     @Override
@@ -138,7 +146,6 @@ final class SdlGpuPresentPath implements PresentPath {
     @Override
     public void present(final long window, final Renderer source, final int pixelWidth, final int pixelHeight) {
         if (!source.hasTarget()) return;
-        if (!staged) FrameBoundary.afterSwap(this::dispatch);
         staged = true;
         stagedWindow = window;
         stagedTexture = source.colorTexture();
@@ -146,7 +153,8 @@ final class SdlGpuPresentPath implements PresentPath {
         stagedHeight = source.targetHeight();
     }
 
-    private void dispatch() {
+    @Override
+    public void onFrameSubmitted() {
         if (!staged) return;
         staged = false;
         if (!claimed) return;
@@ -180,7 +188,6 @@ final class SdlGpuPresentPath implements PresentPath {
     private void blitToSwapchain(final long window, final long source, final int srcWidth, final int srcHeight) {
         if (!claimed || SDLGPUGate.device()
             .getDevice() != device) return;
-        if ((SDLVideo.SDL_GetWindowFlags(window) & SKIP_PRESENT_FLAGS) != 0L) return;
 
         final long commandBuffer = SDLGPU.SDL_AcquireGPUCommandBuffer(device);
         if (commandBuffer == 0L) {
@@ -220,9 +227,8 @@ final class SdlGpuPresentPath implements PresentPath {
             SDLGPU.SDL_BlitGPUTexture(commandBuffer, blit);
         }
 
-        if (!SDLGPU.SDL_SubmitGPUCommandBuffer(commandBuffer)) {
-            warnOnce("SDL_SubmitGPUCommandBuffer failed: {}", SDLError.SDL_GetError());
-        }
+        // onFrameSubmitted() would catch the crash of Device.reportGpuFailure(). Only the first call for a loss throws
+        if (!Submits.submit(commandBuffer)) warnOnce("SDL_SubmitGPUCommandBuffer failed: {}", SDLError.SDL_GetError());
     }
 
     private void warnOnce(final String message, final String error) {

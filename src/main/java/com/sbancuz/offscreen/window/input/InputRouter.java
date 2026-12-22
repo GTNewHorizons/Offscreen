@@ -93,6 +93,9 @@ public final class InputRouter {
         final Window window = windows.get(evWindowId);
         if (window == null) return true;
 
+        if (type >= SDLEvents.SDL_EVENT_WINDOW_FIRST && type <= SDLEvents.SDL_EVENT_WINDOW_LAST) {
+            window.refreshWindowState();
+        }
         if (type == SDLEvents.SDL_EVENT_WINDOW_FOCUS_GAINED) {
             window.setFocusState(true);
             acquireKeyStateShadow(window);
