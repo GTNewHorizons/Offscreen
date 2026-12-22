@@ -3,6 +3,7 @@ package com.sbancuz.offscreen.scope.container;
 import java.lang.reflect.Method;
 import java.util.regex.PatternSyntaxException;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.entity.Entity;
 import net.minecraft.inventory.Container;
@@ -60,6 +61,12 @@ public interface ContainerAdapter {
     /** Whether this adapter handles the arriving or hosted screen. */
     boolean handles(GuiScreen screen);
 
+    /** The player inventory index that {@code slot} stands for, or -1 for a slot of another inventory. */
+    default int playerInventoryIndex(final Slot slot) {
+        if (slot.inventory == Minecraft.getMinecraft().thePlayer.inventory) return slot.getSlotIndex();
+        return -1;
+    }
+
     /** The generic rules, in order: derived from the player inventory, dropping, persistent, configured. */
     default SlotOnClose slotOnClose(final Container clientContainer, final Slot slot) {
         if (slot instanceof SlotCrafting || slot instanceof SlotMerchantResult) return SlotOnClose.KEEPS_ITEMS;
@@ -93,8 +100,8 @@ public interface ContainerAdapter {
     }
 
     /**
-     * Whether a class from {@code cls} up to, but not including, {@code stopAt} declares a method
-     * with one of {@code names}: the class-level close-hook rule of 10.1.
+     * Whether a class from {@code cls} up to, but not including, {@code stopAt} declares a method with one of
+     * {@code names}.
      */
     default boolean declaresMethod(final Class<?> cls, final Class<?> stopAt, final String... names) {
         for (Class<?> c = cls; c != null && c != stopAt; c = c.getSuperclass()) {
@@ -111,8 +118,7 @@ public interface ContainerAdapter {
     }
 
     /**
-     * Whether the container class has close logic that can drop
-     * items. Cached per class.
+     * Whether the container class has close logic that can drop items.
      */
     default boolean hasCloseLogic(final Container clientContainer) {
         return declaresMethod(clientContainer.getClass(), Container.class, "onContainerClosed", "func_75134_a");

@@ -27,6 +27,19 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.server.S01PacketJoinGame;
+import net.minecraft.network.play.server.S03PacketTimeUpdate;
+import net.minecraft.network.play.server.S12PacketEntityVelocity;
+import net.minecraft.network.play.server.S14PacketEntity;
+import net.minecraft.network.play.server.S18PacketEntityTeleport;
+import net.minecraft.network.play.server.S19PacketEntityHeadLook;
+import net.minecraft.network.play.server.S1CPacketEntityMetadata;
+import net.minecraft.network.play.server.S20PacketEntityProperties;
+import net.minecraft.network.play.server.S21PacketChunkData;
+import net.minecraft.network.play.server.S22PacketMultiBlockChange;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.network.play.server.S26PacketMapChunkBulk;
+import net.minecraft.network.play.server.S29PacketSoundEffect;
+import net.minecraft.network.play.server.S2APacketParticles;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -67,8 +80,27 @@ public final class ServerContainerMultiplexer {
     public static final Logger LOG = LogManager.getLogger("Offscreen/Containers");
     public static final ServerContainerMultiplexer INSTANCE = new ServerContainerMultiplexer();
 
+    /** Frequent packets about entities, blocks and effects. Their handlers don't use the GUI globals. */
+    private static final Set<Class<?>> WORLD_PACKETS = Set.of(
+        S03PacketTimeUpdate.class,
+        S12PacketEntityVelocity.class,
+        S14PacketEntity.class,
+        S14PacketEntity.S15PacketEntityRelMove.class,
+        S14PacketEntity.S16PacketEntityLook.class,
+        S14PacketEntity.S17PacketEntityLookMove.class,
+        S18PacketEntityTeleport.class,
+        S19PacketEntityHeadLook.class,
+        S1CPacketEntityMetadata.class,
+        S20PacketEntityProperties.class,
+        S21PacketChunkData.class,
+        S22PacketMultiBlockChange.class,
+        S23PacketBlockChange.class,
+        S26PacketMapChunkBulk.class,
+        S29PacketSoundEffect.class,
+        S2APacketParticles.class);
+
     /** What is known about the server's open container. */
-    enum Phase {
+    private enum Phase {
         /** a reset runs; the active container is a placeholder (the player inventory) */
         RESETTING,
         /** three resets failed; everything is gated until a retry succeeds */
@@ -79,7 +111,7 @@ public final class ServerContainerMultiplexer {
         IDLE
     }
 
-    final Minecraft mc = Minecraft.getMinecraft();
+    public final Minecraft mc = Minecraft.getMinecraft();
     /**
      * Who the code running on the main thread acts for: the main window, until a {@link RoutingScope} is entered. A
      * scope swaps this like any scope swaps the state it stands for, and puts the enclosing one back.
@@ -99,7 +131,8 @@ public final class ServerContainerMultiplexer {
     private boolean joined;
     /** The player inventory's record, rebuilt with the player object (join, respawn). */
     private ServerContainer playerInventory;
-    private ServerContainer active;
+    /** Proven to be the server's open container. */
+    public ServerContainer active;
     private Phase phase = Phase.RESETTING;
     private @Nullable ContainerSwitch runningSwitch;
     /** Containers the server opened that are not closed for good, by client container. */
@@ -109,7 +142,9 @@ public final class ServerContainerMultiplexer {
 
     private final List<Runnable> deferred = new ArrayList<>();
     private boolean dead;
-    private int packets, stall;
+    private int packets;
+    /** Ticks without progress, counted only while the watchdog is needed. */
+    public int stall;
 
     private ServerContainerMultiplexer() {}
 
@@ -172,7 +207,7 @@ public final class ServerContainerMultiplexer {
             return;
         }
 
-        if (isInWorld()) new InboundPacketScope(this, p).handle(handler);
+        if (isInWorld() && !WORLD_PACKETS.contains(p.getClass())) new InboundPacketScope(this, p).handle(handler);
         else handler.run();
     }
 
@@ -247,7 +282,7 @@ public final class ServerContainerMultiplexer {
 
     /** The record of a client container: the inventory's, an open one's, or null for one the server does not know. */
     @Nullable
-    ServerContainer containerOf(final Container c) {
+    private ServerContainer containerOf(final Container c) {
         if (c == playerInventory.clientContainer) return playerInventory;
         return openContainers.get(c);
     }
@@ -279,11 +314,11 @@ public final class ServerContainerMultiplexer {
     }
 
     @Nullable
-    ItemStack cursorStack() {
+    public ItemStack cursorStack() {
         return mc.thePlayer.inventory.getItemStack();
     }
 
-    boolean playerDead() {
+    private boolean playerDead() {
         return mc.thePlayer.isDead || mc.thePlayer.getHealth() <= 0f;
     }
 
@@ -299,19 +334,17 @@ public final class ServerContainerMultiplexer {
     /** Every hosted entry, bottom to top in each window. */
     public List<HostedScreen<?>> hostedScreens() {
         final List<HostedScreen<?>> out = new ArrayList<>();
-        for (final Window w : Driver.INSTANCE.getWindows()) out.addAll(w.stack());
+        for (final Window w : Driver.INSTANCE.getWindows()) out.addAll(w.stack().entries);
         return out;
     }
 
     /** The view whose own screen shows {@code b}: the main window first, also for its covered screen. */
-    Optional<ScreenView> viewOf(final ServerContainer b) {
+    private Optional<ScreenView> viewOf(final ServerContainer b) {
         if (mainWindow.hasViewOf(b)) return Optional.of(mainWindow);
-        for (final HostedScreen<?> e : hostedScreens()) if (containerOf(e.screen()) == b) return Optional.of(e);
+        for (final Window w : Driver.INSTANCE.getWindows()) {
+            for (final HostedScreen<?> e : w.stack().entries) if (containerOf(e.screen()) == b) return Optional.of(e);
+        }
         return Optional.empty();
-    }
-
-    boolean hasView(final ServerContainer b) {
-        return viewOf(b).isPresent();
     }
 
     /** Removes every view that shows {@code b}. */
@@ -322,7 +355,7 @@ public final class ServerContainerMultiplexer {
 
     /** The screen showing {@code b}, else the current one: the GUI a click on {@code b} is predicted for. */
     private @Nullable GuiScreen screenShowing(final ServerContainer b) {
-        if (containerOf(mainWindow.coveredScreen()) == b) return mainWindow.coveredScreen();
+        if (containerOf(mainWindow.covered) == b) return mainWindow.covered;
         return viewOf(b).map(ScreenView::screen)
             .orElse(mc.currentScreen);
     }
@@ -352,20 +385,8 @@ public final class ServerContainerMultiplexer {
         return PayloadEffect.UNKNOWN;
     }
 
-    /**
-     * The transaction id of a multiplexer click on window {@code w}: its client container's counter,
-     * else the multiplexer's own.
-     */
-    short nextTransactionId(final int w) {
-        final InventoryPlayer inventory = mc.thePlayer.inventory;
-        if (w == 0) return playerInventory.clientContainer.getNextTransactionID(inventory);
-        for (final ServerContainer b : openContainers.values())
-            if (b.windowId == w) return b.clientContainer.getNextTransactionID(inventory);
-        return probes.nextOwnTransactionId();
-    }
-
     /** A normal left click on a slot of {@code b}, with client prediction: parks and unparks the cursor stack. */
-    void clickSlot(final ServerContainer b, final int slot, final Consumer<Boolean> onAnswer) {
+    public void clickSlot(final ServerContainer b, final int slot, final Consumer<Boolean> onAnswer) {
         final EntityClientPlayerMP player = mc.thePlayer;
         final short tid = b.clientContainer.getNextTransactionID(player.inventory);
 
@@ -375,34 +396,25 @@ public final class ServerContainerMultiplexer {
             .run(() -> {
                 final ItemStack predicted = b.clientContainer.slotClick(slot, 0, 0, player);
                 final C0EPacketClickWindow c = new C0EPacketClickWindow(b.windowId, slot, 0, 0, predicted, tid);
-                probes.sendTracked(c, ServerProbes.NO_CAUSE, onAnswer, this::resetToPlayerInventory);
+                probes.sendAndAwait(c, null, onAnswer, () -> refresh(b, () -> onAnswer.accept(false)));
             });
     }
 
     /** Places screens the server opens in reply to a view in that view's place; the main window gets them anyway. */
     public void attributeArrivalsTo(final ScreenView v) {
         if (v == mainWindow || !knowsServerState()) return;
-        if (probes.barrierSupported()) {
-            probes.attributeArrivalsTo(v);
+        if (probes.barrierSupported) {
+            probes.sendBarrier(v, ServerProbes.NOTHING);
             return;
         }
 
-        final boolean wait = isIdle();
-        if (wait) phase = Phase.WAITING_FOR_SERVER;
-        probes.resync(
-            active.windowId,
-            v,
-            () -> { if (wait) becomeIdle(); },
-            wait ? this::resetToPlayerInventory : ServerProbes.NOTHING);
+        if (!isIdle()) return;
+        phase = Phase.WAITING_FOR_SERVER;
+        probes.ask(active, v, this::becomeIdle, this::resetToPlayerInventory);
     }
 
-    /** A probe or barrier was answered: the watchdog sees progress. */
-    void noteProgress() {
-        stall = 0;
-    }
-
-    /** Runs {@code r} the next time the active container is HELD and ready. */
-    void whenIdle(final Runnable r) {
+    /** Runs {@code r} the next time the multiplexer is idle. */
+    public void whenIdle(final Runnable r) {
         if (isIdle()) r.run();
         else deferred.add(r);
     }
@@ -416,47 +428,51 @@ public final class ServerContainerMultiplexer {
 
     /** The running procedure is superseded: older probe answers trigger nothing, a switch ends. */
     private void abandonRunningProcedure() {
-        probes.abandonPending();
+        probes.epoch++;
         final ContainerSwitch t = runningSwitch;
         runningSwitch = null;
         if (t != null) t.notifyDone(false);
     }
 
-    /** {@code b} is proven to be the server's open container. */
-    void setActive(final ServerContainer b) {
-        active = b;
-    }
-
-    /** The running transfer is over; the active container is ready. */
-    void switchEnded() {
+    /** The running switch is over; the active container is ready. */
+    public void switchEnded() {
         runningSwitch = null;
         becomeIdle();
     }
 
-    /** Refreshes the active container's contents from the server, then {@code done}. */
-    void resyncActiveThen(final Runnable done) {
+    /** Refreshes the open container's contents and the cursor, then becomes idle. */
+    public void refreshActive() {
         phase = Phase.WAITING_FOR_SERVER;
-        probes.resync(active.windowId, done, this::resetToPlayerInventory);
+        refresh(active, this::becomeIdle);
     }
 
-    /** Refreshes the active container's contents, then becomes idle (a covered screen is shown again). */
-    public void resyncActive() {
-        resyncActiveThen(this::becomeIdle);
+    /**
+     * Refreshes {@code b}, which should be open. After a rejected click the server ignores clicks until the client
+     * confirms the rejection. The client has sent the confirmation by the time the first question fails, so the second
+     * question decides.
+     */
+    private void refresh(final ServerContainer b, final Runnable done) {
+        probes.ask(b, done, () -> probes.ask(b, done, this::resetToPlayerInventory));
     }
 
-    /** The server has the inventory open: it becomes the active container, refreshed, idle. */
-    private void activatePlayerInventory() {
+    /** Waits until the server has the inventory open. What opens before that is shown in {@code place}. */
+    private void awaitPlayerInventory(@Nullable final ScreenView place) {
+        phase = Phase.WAITING_FOR_SERVER;
+        probes.ask(playerInventory, place, this::settleAtPlayerInventory, this::resetToPlayerInventory);
+    }
+
+    private void settleAtPlayerInventory() {
         active = playerInventory;
-        resyncActive();
+        becomeIdle();
     }
 
     /**
      * A container stops being the server's open one: paused while a view shows it, closed for
      * good otherwise.
      */
-    void pauseContainer(final ServerContainer b) {
+    public void pauseContainer(final ServerContainer b) {
         if (b.isPlayerInventory() || b.state == State.CLOSED) return;
-        if (hasView(b)) b.setState(State.PAUSED);
+        if (viewOf(b).isPresent()) b.setState(State.PAUSED);
         else closeContainer(b);
     }
 
@@ -503,17 +519,13 @@ public final class ServerContainerMultiplexer {
         return out;
     }
 
-    /**
-     * After the close packets of the active container {@code b} left: {@code b} is paused or
-     * closed, a probe proves the inventory is open, then it is refreshed.
-     */
+    /** After the close packets of the active container {@code b} left: {@code b} is paused or closed. */
     private void afterRelease(final ServerContainer b, final boolean pause) {
         abandonRunningProcedure();
-        phase = Phase.WAITING_FOR_SERVER;
         mc.thePlayer.inventory.setItemStack(null);
         if (pause) pauseContainer(b);
         else closeContainer(b);
-        probes.askIfOpen(0, ok -> activatePlayerInventory(), this::resetToPlayerInventory);
+        awaitPlayerInventory(null);
     }
 
     /** The active container closes for good. */
@@ -526,15 +538,16 @@ public final class ServerContainerMultiplexer {
      * A view of the inventory closed while it is open on the server, or the server closed it: the cursor is dropped.
      */
     public void closePlayerInventory(final boolean sendC0D) {
+        final boolean dropsNothing = playerInventoryDropsNothing();
         if (sendC0D) sendAsMultiplexer(new C0DPacketCloseWindow(0));
         mc.thePlayer.inventory.setItemStack(null);
-        resyncActive();
+        if (!dropsNothing) awaitPlayerInventory(null);
     }
 
     /** A world interaction from an unhooked path while a container is open: pause it first, the server closes it. */
     public void pauseActiveForWorldUse() {
-        LOG.warn("[Containers] world interaction from an unhooked path while {} holds the active: pausing it", active);
-        active.adapter.closeOnServer(active, this, !active.canReopen());
+        LOG.warn("[Containers] world interaction from an unhooked path while {} is open: pausing it", active);
+        active.adapter.closeOnServer(active, this, !active.openedBy.canEverReopen());
         afterRelease(active, true);
     }
 
@@ -558,39 +571,40 @@ public final class ServerContainerMultiplexer {
 
     /** Where a screen shown by a handler goes; during a switch, what opens is the target reopening in place. */
     public ArrivalTarget arrivalTarget(final boolean arrival) {
-        if (!arrival || !isReopening()) return probes.pendingArrivalTarget();
-        return viewOf(runningSwitch.to).<ArrivalTarget>map(v -> v)
-            .orElse(ArrivalTarget.HIDDEN);
+        if (arrival && isReopening()) {
+            if (viewOf(runningSwitch.to).orElse(null) instanceof ScreenView v) return v;
+            return ArrivalTarget.HIDDEN;
+        }
+        if (probes.oldestCause() instanceof ArrivalTarget t && t.canPlace()) return t;
+        return mainWindow;
     }
 
     /** The server opened {@code clientContainer}, shown by {@code screen}; it is the open container now. */
     public void onServerOpened(final Container clientContainer, final GuiScreen screen) {
+        OpeningInteraction openedBy = OpeningInteraction.NONE;
+        if (probes.oldestCause() instanceof OpeningInteraction o) openedBy = o;
         final ServerContainer b = new ServerContainer(
             clientContainer,
             clientContainer.windowId,
             adapterOf(screen),
-            OpeningInteraction.NONE);
+            openedBy);
         openContainers.put(clientContainer, b);
-        final OpeningInteraction openedBy = probes.pendingInteraction();
-        // probes of other windows can no longer be answered and cause nothing
-        probes.dropAllExceptWindow(b.windowId);
+        probes.forgetPending();
         if (isReopening()) {
             runningSwitch.onTargetOpened(b);
             return;
         }
 
-        // a C0D of ours may be in flight when the active container was not ready: then only a barrier ends the wait
+        // when the active container wasn't ready, a C0D of ours may be in flight and close what just opened
         final boolean racing = !isIdle();
         final ServerContainer former = active;
         abandonRunningProcedure();
 
-        // the former active container is displaced; the new one is idle once its probe is answered
-        b.openedBy = openedBy;
         pauseContainer(former);
         active = b;
         phase = Phase.WAITING_FOR_SERVER;
-        probes.askIfOpen(b.windowId, ok -> becomeIdle(), this::resetToPlayerInventory);
-        if (racing) probes.sendBarrier();
+        if (racing) probes.ask(b, this::becomeIdle, this::resetToPlayerInventory);
+        else probes.awaitContents(b, this::becomeIdle);
     }
 
     /** The server closed its open container; the inventory is open now. */
@@ -598,26 +612,22 @@ public final class ServerContainerMultiplexer {
         stall = 0;
         mc.thePlayer.inventory.setItemStack(null);
         if (!knowsServerState()) return; // the reset continues
-        if (runningSwitch != null && runningSwitch.from == active) {
-            final boolean parking = runningSwitch.isParking();
-            closeContainer(active);
-            active = playerInventory;
-            // a park for the closed window may never be answered
-            if (parking) {
-                abandonRunningProcedure();
-                resyncActive();
-            }
-            return;
-        }
 
-        abandonRunningProcedure(); // the server closed the target right after opening it
-        if (!active.isPlayerInventory()) closeContainer(active);
-        else {
+        final ServerContainer closed = active;
+        // a server menu closes one GUI and then opens the next, which belongs in the same place
+        final ScreenView place = viewOf(closed).orElse(null);
+        closeContainer(closed);
+        active = playerInventory;
+        // the server still handles the reopening behind the close. A park for the closed window fails
+        if (runningSwitch != null && runningSwitch.from == closed && !runningSwitch.waitingForPark) return;
+
+        abandonRunningProcedure();
+        if (closed.isPlayerInventory()) {
             // closeScreen() while nothing was open: close the client GUI like vanilla
-            removeViews(active);
+            removeViews(closed);
             mainWindow.closeFreeScreen();
         }
-        activatePlayerInventory();
+        awaitPlayerInventory(place);
     }
 
     /**
@@ -630,16 +640,16 @@ public final class ServerContainerMultiplexer {
         final ServerContainer former = active;
         abandonRunningProcedure();
         phase = Phase.WAITING_FOR_SERVER;
-        probes.checkOpen(0, () -> {
+        probes.ask(playerInventory, () -> {
             closeContainer(former);
-            activatePlayerInventory();
+            settleAtPlayerInventory();
         }, () -> keepIfStillOpen(former));
     }
 
     /** The server still has the container open. It stays active if a view still shows it. */
     private void keepIfStillOpen(final ServerContainer former) {
         if (former.isPlayerInventory()) resetToPlayerInventory();
-        else if (former.state == State.OPEN && hasView(former)) becomeIdle();
+        else if (former.state == State.OPEN && viewOf(former).isPresent()) becomeIdle();
         else closeActive(former);
     }
 
@@ -652,6 +662,7 @@ public final class ServerContainerMultiplexer {
         else LOG.warn("[Containers] reset (active {})", active);
         abandonRunningProcedure();
         active = playerInventory;
+        stall = 0;
         if (phase != Phase.DEGRADED) phase = Phase.RESETTING;
         resetAttempt(1);
     }
@@ -664,28 +675,25 @@ public final class ServerContainerMultiplexer {
         }
 
         sendAsMultiplexer(new C0DPacketCloseWindow(0));
-        probes.checkOpen(0, () -> {
+        probes.ask(playerInventory, () -> {
             for (final ServerContainer b : new ArrayList<>(openContainers.values())) pauseContainer(b);
-            activatePlayerInventory();
+            settleAtPlayerInventory();
         }, () -> resetAttempt(n + 1));
     }
 
     /** Containers without a view, or whose target is gone, are closed; checked each tick while idle. */
     private void closeUnreachable() {
         for (final ServerContainer b : new ArrayList<>(openContainers.values())) {
-            if (!hasView(b)) closeOrphan(b);
-            else if (b.state == State.PAUSED && b.openedBy.targetGoneForGood()) {
+            if (viewOf(b).isEmpty()) {
+                // the active container is open on the server too
+                if (b == active) closeActive(b);
+                else closeContainer(b);
+            } else if (b.state == State.PAUSED && b.openedBy.targetGoneForGood()) {
                 LOG.info("[Containers] {} lost access; closing it", b);
                 closeContainer(b);
             }
             if (!isIdle()) return;
         }
-    }
-
-    /** A container without a view is closed, on the server if it is the open one. */
-    private void closeOrphan(final ServerContainer b) {
-        if (b == active) closeActive(b);
-        else closeContainer(b);
     }
 
     /**
@@ -696,7 +704,7 @@ public final class ServerContainerMultiplexer {
      * @param keepParked a parked cursor stack stays in the inventory
      * @param done       receives whether {@code to} ended up the idle active container
      */
-    OverlayHint switchTo(final ServerContainer to, final boolean keepParked, final Consumer<Boolean> done) {
+    public OverlayHint switchTo(final ServerContainer to, final boolean keepParked, final Consumer<Boolean> done) {
         final OverlayHint refused = whySwitchRefused(to);
         if (refused != OverlayHint.NONE) return refused;
 
@@ -715,7 +723,7 @@ public final class ServerContainerMultiplexer {
         final ItemStack cursor = cursorStack();
         if (cursor != null && active.findParkingSlot(cursor)
             .isEmpty()) return OverlayHint.NO_PARK_SLOT;
-        if (!to.canReopenNow()) return OverlayHint.CANNOT_REOPEN;
+        if (!to.openedBy.canReplayNow()) return OverlayHint.CANNOT_REOPEN;
         return OverlayHint.NONE;
     }
 
@@ -772,8 +780,9 @@ public final class ServerContainerMultiplexer {
         final ApiOpenRequest req = new ApiOpenRequest(this, where);
 
         final Runnable fire = () -> {
+            phase = Phase.WAITING_FOR_SERVER;
             runAsMultiplexer(trigger);
-            probes.askIfOpen(0, req, ServerProbes.IGNORE, ServerProbes.NOTHING);
+            probes.ask(playerInventory, req, this::becomeIdle, this::resetToPlayerInventory);
         };
         whenIdle(() -> {
             if (active.isPlayerInventory()) parkCursorThen(fire);
@@ -788,10 +797,9 @@ public final class ServerContainerMultiplexer {
         playerInventory = ServerContainer.playerInventory(mc.thePlayer.inventoryContainer);
         active = playerInventory;
 
-        probes.testBarrierSupport(() -> {
-            active = playerInventory;
-            becomeIdle();
-        }, this::resetToPlayerInventory);
+        // a server with barrier support answers this before the click of ask()
+        probes.sendBarrier(null, ServerProbes.NOTHING);
+        probes.ask(playerInventory, this::settleAtPlayerInventory, this::resetToPlayerInventory);
     }
 
     /** S07: the player object was replaced. */
@@ -813,7 +821,7 @@ public final class ServerContainerMultiplexer {
             sendAsMultiplexer(new C0DPacketCloseWindow(active.windowId));
         closeAllButPlayerInventory();
         if (knowsServerState()) phase = Phase.WAITING_FOR_SERVER;
-        probes.checkOpen(0, this::activatePlayerInventory, this::resetToPlayerInventory);
+        probes.ask(playerInventory, this::settleAtPlayerInventory, this::resetToPlayerInventory);
     }
 
     /** Every container but the inventory closes for good, and so do their views. */
@@ -826,7 +834,7 @@ public final class ServerContainerMultiplexer {
     /** Disconnect, world unload: drop everything, no packets. */
     private void forgetEverything() {
         Driver.INSTANCE.closeAll();
-        mainWindow.forgetCover();
+        mainWindow.covered = null;
         for (final ServerContainer b : openContainers.values()) b.state = State.CLOSED;
         openContainers.clear();
 
@@ -856,7 +864,7 @@ public final class ServerContainerMultiplexer {
      * premature reset is safe.
      */
     private void resetIfStalled() {
-        final boolean watched = isDegraded() || !probes.barrierSupported();
+        final boolean watched = isDegraded() || !probes.barrierSupported;
         final boolean moving = !mc.isGamePaused() && packets > 0;
         packets = 0;
         if (isIdle() || !watched) stall = 0;

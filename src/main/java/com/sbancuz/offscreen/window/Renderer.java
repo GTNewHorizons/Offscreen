@@ -154,7 +154,7 @@ public final class Renderer {
         }
     }
 
-    void awaitPresentation() {
+    public void awaitPresentation() {
         if (presentationFence == 0L) return;
         GL32C.glWaitSync(presentationFence, 0, GL32C.GL_TIMEOUT_IGNORED);
         GL32C.glDeleteSync(presentationFence);
@@ -250,7 +250,7 @@ public final class Renderer {
         return true;
     }
 
-    void resetGLContext() {
+    public void resetGLContext() {
         presentationTexture = 0;
         if (framebuffer != 0) {
             GL30.glDeleteFramebuffers(framebuffer);

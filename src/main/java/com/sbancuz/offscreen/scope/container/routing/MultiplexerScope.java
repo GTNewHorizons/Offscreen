@@ -23,17 +23,17 @@ public final class MultiplexerScope extends RoutingScope {
     }
 
     @Override
-    boolean mayClick() {
+    public boolean mayClick() {
         return true;
     }
 
     @Override
-    boolean isMultiplexer() {
+    public boolean isMultiplexer() {
         return true;
     }
 
     @Override
-    boolean blocksOutbound() {
+    public boolean blocksOutbound() {
         return silent || super.blocksOutbound();
     }
 }

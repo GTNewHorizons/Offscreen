@@ -1,6 +1,5 @@
 package com.sbancuz.offscreen.scope.container;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
@@ -17,224 +16,177 @@ import net.minecraft.network.play.client.C14PacketTabComplete;
 
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
 import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
+import com.sbancuz.offscreen.window.HostedScreen;
+import com.sbancuz.offscreen.window.Window;
 
 /**
- * Packets that ask the server what it has open, and their answers. A probe is a click the
- * server answers with S32 only while that window is its open container; a barrier is a C14 the
- * server answers in order, so its answer proves that older probes went unanswered. Every wait
- * ends in an answer, in the proof that it never comes, or in a reset. Callbacks of probes sent
- * before the running procedure was superseded are dropped.
+ * Asks the server about the open container. The server answers a click with S32 only while the clicked window is open,
+ * and answers each barrier (a C14) in order. A barrier follows each click that something waits on, so the barrier's
+ * answer proves that an unanswered click will stay unanswered.
  */
 public final class ServerProbes {
 
-    public static final ArrivalCause NO_CAUSE = new ArrivalCause() {};
-    public static final Consumer<Boolean> IGNORE = ok -> {};
     public static final Runnable NOTHING = () -> {};
     private static final String BARRIER_TEXT = "~offscreen:barrier";
+    /** The window of a question that only a barrier answers. */
+    private static final int NO_WINDOW = -1;
+    /** The entry of a C14 that the player sent. */
+    private static final long PLAYER_REQUEST = -1;
 
-    private record PendingProbe(int windowId, short tid, long seq, int epoch, ArrivalCause cause,
+    /** {@code cause}: what a GUI that opens before the answer is attributed to. */
+    private record Question(long seq, int epoch, int windowId, short tid, @Nullable ArrivalCause cause,
         Consumer<Boolean> onAnswer, Runnable onNever) {}
 
-    private record PendingBarrier(long seq, int epoch, @Nullable ArrivalTarget target) {}
-
     private final ServerContainerMultiplexer multiplexer;
-    private final List<PendingProbe> pending = new ArrayList<>();
-    /** Rejected probes waiting for the S2F(-1) that ends the server's resync. */
-    private final ArrayDeque<PendingProbe> resync = new ArrayDeque<>();
-    /**
-     * Outstanding C14 in send order, including user requests with sequence -1.
-     */
-    private final Queue<PendingBarrier> c14 = new ConcurrentLinkedQueue<>();
-    /** The server does not answer the barrier. */
-    private boolean barrierUnsupported;
-    private long seq;
-    private short muxTid = 30000;
-    private int epoch;
+    /** In send order. */
+    private final List<Question> pending = new ArrayList<>();
+    /** The question that the next S2F(-1) answers. The server ends the full contents of a window with that packet. */
+    private @Nullable Question awaitingContents;
+    /** The sequence numbers of the unanswered C14, oldest first. Other threads add requests of the player. */
+    private final Queue<Long> barriers = new ConcurrentLinkedQueue<>();
+    /** False when the server doesn't answer barriers. The multiplexer's watchdog then ends a wait without an answer. */
+    public boolean barrierSupported = ContainerProtocolConfig.barrier;
+    private long lastSeq;
+    /** Raised when the running procedure is superseded. Callbacks of questions from an older epoch don't run. */
+    public int epoch;
 
-    ServerProbes(final ServerContainerMultiplexer multiplexer) {
+    public ServerProbes(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
     }
 
-    /** The running procedure is superseded: answers to older probes are consumed but trigger nothing. */
-    void abandonPending() {
-        epoch++;
-    }
-
-    /** Whether an unanswered probe can be observed; without a barrier the watchdog stands in. */
-    boolean barrierSupported() {
-        return !barrierUnsupported && ContainerProtocolConfig.barrier;
-    }
-
-    short nextOwnTransactionId() {
-        return ++muxTid;
-    }
-
-    /** Sends a click the server answers only while its window is open there, and waits for the answer. */
-    void sendTracked(final C0EPacketClickWindow click, final ArrivalCause cause, final Consumer<Boolean> onAnswer,
-        final Runnable onNever) {
-        pending.add(
-            new PendingProbe(click.func_149548_c(), click.func_149547_f(), ++seq, epoch, cause, onAnswer, onNever));
-        multiplexer.sendAsMultiplexer(click);
+    public void ask(final ServerContainer c, final Runnable ifOpen, final Runnable ifNotOpen) {
+        ask(c, null, ifOpen, ifNotOpen);
     }
 
     /**
-     * Asks whether window {@code w} is open: a click outside the GUI with an empty cursor. {@code onAnswer}
-     * gets the S32 flag; {@code onNever} runs when a later answer proves that this one will not come.
+     * Asks whether {@code c} is open. When it is, its contents and the cursor are up to date before {@code ifOpen}
+     * runs, unless {@code refill} is off.
      */
-    public void askIfOpen(final int w, final ArrivalCause cause, final Consumer<Boolean> onAnswer,
-        final Runnable onNever) {
-        sendTracked(
-            new C0EPacketClickWindow(w, -999, 0, 4, null, multiplexer.nextTransactionId(w)),
-            cause,
-            onAnswer,
-            onNever);
+    public void ask(final ServerContainer c, @Nullable final ArrivalCause cause, final Runnable ifOpen,
+        final Runnable ifNotOpen) {
+        // the server rejects a click with a stack it doesn't have there, and sends the whole window again
+        ItemStack predicted = null;
+        if (ContainerProtocolConfig.refill) predicted = new ItemStack(Blocks.stone);
+        sendAndAwait(clickOutside(c, predicted), cause, ok -> ifOpen.run(), ifNotOpen);
     }
 
-    void askIfOpen(final int w, final Consumer<Boolean> onAnswer, final Runnable onNever) {
-        askIfOpen(w, NO_CAUSE, onAnswer, onNever);
+    /** Sends {@code click} and waits for its S32. {@code onAnswer} receives whether the server accepted the click. */
+    public void sendAndAwait(final C0EPacketClickWindow click, @Nullable final ArrivalCause cause,
+        final Consumer<Boolean> onAnswer, final Runnable onNever) {
+        sendTracked(click, cause, onAnswer, onNever);
+        sendBarrier(null, NOTHING);
     }
 
-    /** Its answer proves that every older probe still pending was not answered. */
-    void sendBarrier() {
-        sendBarrier(null);
+    /** Records {@code interaction}, sent just now, as the cause of what the server opens in reply. */
+    public void attributeWorldUse(final OpeningInteraction interaction) {
+        // a held use key repeats, and a C14 per use could trip a server's spam limit
+        sendTracked(clickOutside(multiplexer.playerInventory(), null), interaction, ok -> {}, NOTHING);
     }
 
-    /** Attributes replies before the barrier to this view without running a server inventory click. */
-    void attributeArrivalsTo(final ArrivalTarget target) {
-        sendBarrier(target);
-    }
-
-    private void sendBarrier(@Nullable final ArrivalTarget target) {
-        if (!barrierSupported()) return;
-        c14.add(new PendingBarrier(++seq, epoch, target));
+    /** {@code onAnswer} runs once the server has handled everything sent before. Does nothing without barriers. */
+    public void sendBarrier(@Nullable final ArrivalCause cause, final Runnable onAnswer) {
+        if (!barrierSupported) return;
+        pending.add(new Question(++lastSeq, epoch, NO_WINDOW, (short) 0, cause, ok -> onAnswer.run(), NOTHING));
+        barriers.add(lastSeq);
         multiplexer.sendAsMultiplexer(new C14PacketTabComplete(BARRIER_TEXT));
     }
 
-    /** Records user C14 requests to identify user tab-complete replies separately from barrier replies. */
-    public void recordTabComplete(final boolean fromMultiplexer) {
-        if (!fromMultiplexer) c14.add(new PendingBarrier(-1, epoch, null));
-    }
-
-    /** {@code ifOpen} when the probe is answered, {@code ifNotOpen} when the barrier's answer comes first. */
-    void checkOpen(final int w, final Runnable ifOpen, final Runnable ifNotOpen) {
-        askIfOpen(w, ok -> ifOpen.run(), ifNotOpen);
-        sendBarrier();
-    }
-
-    /** Refreshes window {@code w}: a click the server must reject, answered with every slot and the cursor. */
-    void resync(final int w, final Runnable done, final Runnable onNever) {
-        if (!ContainerProtocolConfig.refill) {
-            done.run();
-            return;
-        }
-
-        resync(w, NO_CAUSE, done, onNever);
-    }
-
-    /** Refreshes the window and attributes server-opened screens until the refresh completes. */
-    void resync(final int w, final ArrivalCause cause, final Runnable done, final Runnable onNever) {
-        // the server rejects a click with a stack it does not see there, and resends the window
-        final ItemStack wrong = new ItemStack(Blocks.stone);
-        sendTracked(
-            new C0EPacketClickWindow(w, -999, 0, 4, wrong, multiplexer.nextTransactionId(w)),
-            cause,
-            ok -> done.run(),
-            onNever);
-    }
-
     /**
-     * Tested at join: a barrier, then a probe of the inventory. If the probe's answer comes while
-     * the barrier is still pending, the server does not answer C14 and barriers are disabled.
+     * Runs {@code done} when the contents of the just opened {@code c} have arrived. When a mod doesn't send contents
+     * after the open, the answer to a question ends the wait.
      */
-    void testBarrierSupport(final Runnable done, final Runnable onNever) {
-        sendBarrier();
-        final long barrier = seq;
-
-        // a barrier still recorded when the probe is answered was never answered
-        askIfOpen(0, ok -> {
-            barrierUnsupported = c14.removeIf(e -> e.seq == barrier);
-            if (barrierUnsupported) ServerContainerMultiplexer.LOG
-                .warn("[Containers] the server does not answer the barrier; disabled for this session");
-            done.run();
-        }, onNever);
+    public void awaitContents(final ServerContainer c, final Runnable done) {
+        if (barrierSupported) sendBarrier(null, done);
+        else sendTracked(clickOutside(c, null), null, ok -> done.run(), NOTHING);
+        awaitingContents = pending.get(pending.size() - 1);
     }
 
-    /** An S32. Returns false when it answers no probe of ours. */
+    /** A drop-key click outside the GUI. {@code Container.slotClick()} ignores it. */
+    private C0EPacketClickWindow clickOutside(final ServerContainer c, @Nullable final ItemStack predicted) {
+        final short tid = c.clientContainer.getNextTransactionID(multiplexer.mc.thePlayer.inventory);
+        return new C0EPacketClickWindow(c.windowId, -999, 0, 4, predicted, tid);
+    }
+
+    private void sendTracked(final C0EPacketClickWindow click, @Nullable final ArrivalCause cause,
+        final Consumer<Boolean> onAnswer, final Runnable onNever) {
+        final int window = click.func_149548_c();
+        pending.add(new Question(++lastSeq, epoch, window, click.func_149547_f(), cause, onAnswer, onNever));
+        multiplexer.sendAsMultiplexer(click);
+    }
+
+    /** Keeps the answers to the player's own C14 apart from the answers to barriers. */
+    public void recordTabComplete(final boolean fromMultiplexer) {
+        if (!fromMultiplexer) barriers.add(PLAYER_REQUEST);
+    }
+
+    /** An S32. Returns false when the packet doesn't answer a question. */
     public boolean onConfirmTransaction(final int w, final short tid, final boolean accepted) {
-        for (final PendingProbe e : pending) {
-            if (e.windowId != w || e.tid != tid) continue;
-            settle(e, accepted);
+        for (final Question q : pending) {
+            if (q.windowId != w || q.tid != tid) continue;
+            // the server answers in order, so it doesn't answer a barrier sent before this click
+            if (barriers.removeIf(seq -> seq != PLAYER_REQUEST && seq < q.seq)) {
+                barrierSupported = false;
+                ServerContainerMultiplexer.LOG
+                    .warn("[Containers] the server does not answer the barrier; disabled for this session");
+            }
+
+            dropOlderThan(q.seq);
+            if (accepted) {
+                answer(q, true);
+                return true;
+            }
+            // the server ignores clicks on the window until this confirmation
+            multiplexer.sendAsMultiplexer(new C0FPacketConfirmTransaction(w, tid, true));
+            awaitingContents = q;
             return true;
         }
         return false;
     }
 
-    /** The answer to {@code e} proves every older pending probe unanswered, then runs its callback. */
-    private void settle(final PendingProbe e, final boolean accepted) {
-        neverAnswered(e.seq);
-        pending.remove(e);
-        if (accepted) {
-            deliver(e, true);
-            return;
-        }
-        // a rejected click: the callback runs once the S30 and S2F(-1) that follow are in
-        multiplexer.sendAsMultiplexer(new C0FPacketConfirmTransaction(e.windowId, e.tid, true));
-        resync.add(e);
-    }
-
-    /** An S3A. Returns true when it answers a barrier of ours; then it is consumed. */
+    /** An S3A. Returns true when the packet answers a barrier. */
     public boolean onTabCompleteAnswer() {
-        final PendingBarrier head = c14.poll();
-        if (head == null || head.seq < 0) return false;
-        neverAnswered(head.seq);
+        final Long seq = barriers.poll();
+        if (seq == null || seq == PLAYER_REQUEST) return false;
+        dropOlderThan(seq);
+        if (!pending.isEmpty() && pending.get(0).seq == seq) answer(pending.get(0), true);
         return true;
     }
 
-    /** The S2F(-1) that ends a resync: the oldest rejected probe's callback runs. */
-    public void onResyncEnded() {
-        if (!resync.isEmpty()) deliver(resync.poll(), false);
+    /** An S2F(-1). */
+    public void onContentsComplete() {
+        final Question q = awaitingContents;
+        awaitingContents = null;
+        if (q != null) answer(q, false);
     }
 
-    private void deliver(final PendingProbe e, final boolean accepted) {
-        if (e.epoch == epoch) e.onAnswer.accept(accepted);
+    private void answer(final Question q, final boolean accepted) {
+        if (pending.remove(q) && q.epoch == epoch) q.onAnswer.accept(accepted);
     }
 
-    /** Every probe sent before {@code limit} that is still pending will never be answered. */
-    private void neverAnswered(final long limit) {
-        multiplexer.noteProgress();
-        final List<PendingProbe> gone = new ArrayList<>();
-        while (!pending.isEmpty() && pending.get(0).seq < limit) gone.add(pending.remove(0));
-        for (final PendingProbe e : gone) if (e.epoch == epoch) e.onNever.run();
+    /** The questions sent before {@code seq} will never be answered. */
+    private void dropOlderThan(final long seq) {
+        multiplexer.stall = 0;
+        final List<Question> gone = new ArrayList<>();
+        while (!pending.isEmpty() && pending.get(0).seq < seq) gone.add(pending.remove(0));
+        for (final Question q : gone) if (q.epoch == epoch) q.onNever.run();
     }
 
-    /** The interaction of the oldest unanswered probe sent after a world interaction; NONE without one. */
-    OpeningInteraction pendingInteraction() {
-        for (final PendingProbe e : pending) if (e.cause instanceof OpeningInteraction o) return o;
-        return OpeningInteraction.NONE;
+    /** The cause of the oldest question with a cause. The server handles packets in order. */
+    @Nullable
+    public ArrivalCause oldestCause() {
+        for (final Question q : pending) if (q.cause != null) return q.cause;
+        return null;
     }
 
-    /** The oldest unanswered placement that can still take an arrival; the main window without one. */
-    ArrivalTarget pendingArrivalTarget() {
-        ArrivalTarget target = multiplexer.mainWindow;
-        long first = Long.MAX_VALUE;
-        for (final PendingProbe e : pending) {
-            if (e.cause instanceof ArrivalTarget p && p.canPlace()) {
-                target = p;
-                first = e.seq;
-                break;
-            }
-        }
-        for (final PendingBarrier e : c14) {
-            if (e.epoch == epoch && e.seq >= 0 && e.seq < first && e.target != null && e.target.canPlace()) {
-                target = e.target;
-                first = e.seq;
-            }
-        }
-        return target;
+    /** Whether what the server opens next may belong in {@code w}. */
+    public boolean mayOpenIn(final Window w) {
+        for (final Question q : pending) if (q.cause instanceof HostedScreen<?>h && h.window() == w) return true;
+        return false;
     }
 
-    /** A container opened: probes of other windows can no longer be answered and cause nothing. */
-    void dropAllExceptWindow(final int w) {
-        pending.removeIf(e -> e.windowId != w);
+    /** Drops the questions from before the server opened a container. */
+    public void forgetPending() {
+        pending.clear();
+        awaitingContents = null;
     }
 }

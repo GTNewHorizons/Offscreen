@@ -15,7 +15,6 @@ public class Mui2UI implements HostUI {
 
     private final ModularScreen screen;
     private final GuiScreen wrapper;
-    private final Scope scope;
 
     public Mui2UI(ModularScreen screen) {
         this.screen = screen;
@@ -27,8 +26,6 @@ public class Mui2UI implements HostUI {
             container.constructClientOnly();
             this.wrapper = new GuiContainerWrapper(container, screen).getGuiScreen();
         }
-
-        this.scope = new MuiScope(this.screen);
     }
 
     protected final ModularScreen screen() {
@@ -37,7 +34,7 @@ public class Mui2UI implements HostUI {
 
     @Override
     public Scope scope() {
-        return scope;
+        return new MuiScope(screen);
     }
 
     @Override

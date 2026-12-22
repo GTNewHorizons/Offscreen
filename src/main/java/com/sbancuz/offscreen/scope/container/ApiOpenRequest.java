@@ -7,15 +7,15 @@ import net.minecraft.client.gui.GuiScreen;
 import com.sbancuz.offscreen.window.Window;
 
 /**
- * An API open: what the server opens until its probe is answered goes to the requested window, created on the first
- * one.
+ * Shows what the server opens for an API request in the requested window. The window is created when the first GUI
+ * opens.
  */
-final class ApiOpenRequest implements ArrivalTarget {
+public final class ApiOpenRequest implements ArrivalTarget {
 
     private final ServerContainerMultiplexer multiplexer;
     private Supplier<Window> window;
 
-    ApiOpenRequest(final ServerContainerMultiplexer multiplexer, final Supplier<Window> window) {
+    public ApiOpenRequest(final ServerContainerMultiplexer multiplexer, final Supplier<Window> window) {
         this.multiplexer = multiplexer;
         this.window = window;
     }

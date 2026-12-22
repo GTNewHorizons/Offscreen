@@ -5,12 +5,12 @@ import java.util.function.Consumer;
 import net.minecraft.network.Packet;
 
 /** {@link OpeningInteraction#NONE} and {@link OpeningInteraction#INVENTORY}: nothing to replay, reachable or not. */
-final class NoInteraction extends OpeningInteraction {
+public final class NoInteraction extends OpeningInteraction {
 
     private final boolean reopenable;
     private final String name;
 
-    NoInteraction(final boolean reopenable, final String name) {
+    public NoInteraction(final boolean reopenable, final String name) {
         this.reopenable = reopenable;
         this.name = name;
     }
@@ -31,7 +31,7 @@ final class NoInteraction extends OpeningInteraction {
     }
 
     @Override
-    void replayPackets(final Consumer<Packet> send) {}
+    public void replayPackets(final Consumer<Packet> send) {}
 
     @Override
     public String toString() {

@@ -149,7 +149,7 @@ public final class Window {
     public void destroy() {
         if (sdlPtr == 0L) return;
         // the keyboard shadow is released on every exit path
-        Driver.INSTANCE.releaseKeyShadow(this);
+        Driver.INSTANCE.router.releaseIfOwner(this);
         MainThreadExec.runOnMainThread(() -> { SDLKeyboard.SDL_StopTextInput(sdlPtr); });
         restoreMcContext();
         renderer.awaitPresentation();
@@ -171,7 +171,7 @@ public final class Window {
     }
 
     @SneakyThrows
-    static void restoreMcContext() {
+    private static void restoreMcContext() {
         Display.getDrawable()
             .makeCurrent();
     }
@@ -203,7 +203,7 @@ public final class Window {
         guiHeight = resolution.getScaledHeight();
 
         if (!renderer.ensureCorrectSize(pixelWidth, pixelHeight)) return;
-        if (screenStack.isEmpty()) return;
+        if (screenStack.entries.isEmpty()) return;
 
         input.run(this::drainEvents);
 
@@ -242,7 +242,7 @@ public final class Window {
 
     /** The close button: every screen closes top-down as if the player closed it, then the window goes. */
     public void close() {
-        while (!screenStack.isEmpty()) closeHosted(screenStack.top());
+        while (!screenStack.entries.isEmpty()) closeHosted(screenStack.top());
         destroy();
     }
 
@@ -258,14 +258,15 @@ public final class Window {
      * commands, keybinds or links. Client thread only; false when the window shows nothing.
      */
     public boolean runInScope(final Consumer<HostUI> action) {
-        if (!isOpen() || screenStack.isEmpty()) return false;
+        if (!isOpen() || screenStack.entries.isEmpty()) return false;
         screenStack.runScoped(s -> action.accept(s.ui()));
         return true;
     }
 
-    /** A window whose last screen closed goes, as the main window shows the game again. */
+    /** Destroys the window after its last screen closed, unless the server may still open the next screen here. */
     private boolean destroyIfEmptied() {
-        if (!screenStack.wasEmptied()) return false;
+        if (!screenStack.wasEmptied() || ServerContainerMultiplexer.INSTANCE.probes()
+            .mayOpenIn(this)) return false;
         destroy();
         return true;
     }
@@ -393,7 +394,7 @@ public final class Window {
     /** Hosted key state goes only into the shadow this window owns, never into the array SDL owns. */
     private void shadowKey(final int scancode, final boolean down) {
         final ByteBuffer keys = Keyboard.sdlKeyPressedArray;
-        if (!Driver.INSTANCE.ownsKeyShadow(this) || keys == null) return;
+        if (!Driver.INSTANCE.router.ownsShadow(this) || keys == null) return;
         if (scancode > 0 && scancode < keys.limit()) keys.put(scancode, (byte) (down ? 1 : 0));
     }
 
@@ -415,7 +416,7 @@ public final class Window {
 
     /** Replaces what the window shows by {@code ui}; the screens it showed close as if the player closed them. */
     public void setUI(HostUI ui) {
-        if (!screenStack.isEmpty()) closeHosted(screenStack.get(0));
+        if (!screenStack.entries.isEmpty()) closeHosted(screenStack.entries.get(0));
         screenStack.pushUI(ui);
     }
 
@@ -425,25 +426,25 @@ public final class Window {
 
     /** Closes the top screen as if the player closed it. The last screen is not popped. */
     public boolean pop() {
-        if (screenStack.size() <= 1) return false;
+        if (screenStack.entries.size() <= 1) return false;
         closeHosted(screenStack.top());
         return true;
     }
 
     public HostUI getCurrentUI() {
-        if (screenStack.isEmpty()) return null;
+        if (screenStack.entries.isEmpty()) return null;
         return screenStack.top()
             .ui();
     }
 
     public int getScreenDepth() {
-        return screenStack.size();
+        return screenStack.entries.size();
     }
 
     public void resize(int width, int height) {
         MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_SetWindowSize(sdlPtr, width, height); });
         probeDrawableSize();
-        if (!screenStack.isEmpty()) {
+        if (!screenStack.entries.isEmpty()) {
             screenStack.top()
                 .requestResize();
         }
@@ -474,7 +475,7 @@ public final class Window {
      * lists scroll this way) gets the events that arrive between ticks.
      */
     public void update() {
-        if (!isOpen() || destroyIfEmptied() || screenStack.isEmpty()) return;
+        if (!isOpen() || destroyIfEmptied() || screenStack.entries.isEmpty()) return;
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
         input.run(this::drainEvents);
         screenStack.runScoped(s -> {

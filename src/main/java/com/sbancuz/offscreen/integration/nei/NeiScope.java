@@ -123,7 +123,6 @@ public final class NeiScope implements Scope {
         LayoutManager.itemZoom = new InertItemZoom();
 
         own.capture();
-        own.resetViewState();
 
         GuiContainerManager.inputHandlers.remove(own.itemZoom);
         synchronized (ItemList.itemFilterers) {
@@ -190,8 +189,7 @@ public final class NeiScope implements Scope {
         saved.applyViewState();
         NEIController.manager = saved.manager;
 
-        // Main window should not try to resize the bookmark panel, so NEI doesn't create confusion for the highlighted
-        // slot
+        // NEI highlights the wrong slot if the main window resizes the bookmark panel itself
         final GuiContainer mainContainer = mainWindowContainer.get();
         if (mainContainer != null) saved.bookmarkPanel.resize(mainContainer);
         saved.manager = null;
@@ -270,13 +268,7 @@ public final class NeiScope implements Scope {
         /** GUIs registered as NEI GUI handlers by the view, cleared on close. */
         private List<INEIGuiHandler> guiHandlers = new ArrayList<>();
 
-        void resetViewState() {
-            fastTransferManager = null;
-            overlayRenderer = null;
-            guiHandlers = new ArrayList<>();
-        }
-
-        void captureViewState() {
+        private void captureViewState() {
             fastTransferManager = NEIController.fastTransferManager;
             overlayRenderer = LayoutManager.overlayRenderer;
 
@@ -293,7 +285,7 @@ public final class NeiScope implements Scope {
             guiHandlers = list;
         }
 
-        void applyViewState() {
+        private void applyViewState() {
             NEIController.fastTransferManager = fastTransferManager;
             LayoutManager.overlayRenderer = overlayRenderer;
 

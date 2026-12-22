@@ -10,6 +10,7 @@ import com.cleanroommc.modularui.screen.ModularScreen;
 import com.cleanroommc.modularui.screen.UISettings;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.sbancuz.offscreen.api.OffscreenAPI;
+import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 import com.sbancuz.offscreen.window.Window;
 
 import cpw.mods.fml.relauncher.Side;
@@ -43,7 +44,8 @@ public class OffscreenSimpleFactory extends SimpleGuiFactory {
             OffscreenAPI.close(existing);
             return;
         }
-        openOffscreen();
+        // the multiplexer isn't idle until the server has answered an earlier open
+        if (ServerContainerMultiplexer.INSTANCE.isIdle()) openOffscreen();
     }
 
     /** Builds the main panel on both sides; no client-only references. */

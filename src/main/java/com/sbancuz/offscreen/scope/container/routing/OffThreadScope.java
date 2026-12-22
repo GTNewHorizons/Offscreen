@@ -23,17 +23,17 @@ public final class OffThreadScope extends RoutingScope {
     }
 
     @Override
-    boolean mayClick() {
+    public boolean mayClick() {
         return true;
     }
 
     @Override
-    boolean blocksOutbound() {
+    public boolean blocksOutbound() {
         return false;
     }
 
     @Override
-    PayloadEffect effectOfUnknownPayload() {
+    public PayloadEffect effectOfUnknownPayload() {
         return PayloadEffect.NEUTRAL;
     }
 
@@ -44,6 +44,11 @@ public final class OffThreadScope extends RoutingScope {
 
     @Override
     public void closeScreen(final boolean packet) {}
+
+    @Override
+    public void runAfterScope(final Runnable r) {
+        r.run();
+    }
 
     @Override
     public void requestReconcile() {}

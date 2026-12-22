@@ -50,7 +50,7 @@ public final class ViewScope extends RoutingScope {
     }
 
     @Override
-    PayloadEffect effectOfUnknownPayload() {
+    public PayloadEffect effectOfUnknownPayload() {
         return view.effectOfUnknownPayload();
     }
 
@@ -60,7 +60,7 @@ public final class ViewScope extends RoutingScope {
     }
 
     @Override
-    void noteServerDependentSend() {
+    public void noteServerDependentSend() {
         serverDependent = true;
     }
 

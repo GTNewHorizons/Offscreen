@@ -1,14 +1,10 @@
 package com.sbancuz.offscreen.scope;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Supplier;
-
 import javax.annotation.Nullable;
 
 import com.sbancuz.offscreen.Offscreen;
-import com.sbancuz.offscreen.compat.ModCompat;
 
+/** Runs code inside several scopes. Use a new pipeline for each run, also for a run inside another run. */
 public final class ScopePipeline implements Scope {
 
     private final Scope[] scopes;
@@ -16,10 +12,6 @@ public final class ScopePipeline implements Scope {
 
     private ScopePipeline(final Scope[] scopes) {
         this.scopes = scopes;
-    }
-
-    public static Builder builder() {
-        return new Builder();
     }
 
     /** The scopes of one run, outermost first. */
@@ -63,33 +55,5 @@ public final class ScopePipeline implements Scope {
             }
         }
         enteredCount = 0;
-    }
-
-    public static final class Builder {
-
-        private final List<Scope> scopes = new ArrayList<>();
-
-        public Builder always(final Scope scope) {
-            scopes.add(scope);
-            return this;
-        }
-
-        public Builder when(final boolean condition, final Scope scope) {
-            if (condition) {
-                scopes.add(scope);
-            }
-            return this;
-        }
-
-        public Builder ifMod(final ModCompat mod, final Supplier<Scope> scopeFactory) {
-            if (mod.isLoaded()) {
-                scopes.add(scopeFactory.get());
-            }
-            return this;
-        }
-
-        public ScopePipeline build() {
-            return new ScopePipeline(scopes.toArray(new Scope[0]));
-        }
     }
 }

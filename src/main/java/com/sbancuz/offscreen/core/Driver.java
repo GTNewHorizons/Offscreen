@@ -21,7 +21,7 @@ public class Driver {
     public static final Driver INSTANCE = new Driver();
 
     private final Map<Integer, Window> windows = new ConcurrentHashMap<>();
-    private final InputRouter router = new InputRouter(windows);
+    public final InputRouter router = new InputRouter(windows);
     public final MainWindow mainWindow = new MainWindow();
 
     @SubscribeEvent
@@ -35,24 +35,15 @@ public class Driver {
     @SubscribeEvent
     public void onClientTick(final TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
+        // a disconnect drops every container and view without packets
+        ServerContainerMultiplexer.INSTANCE.tick();
         if (Minecraft.getMinecraft().theWorld == null) {
-            // disconnect: every container and view is dropped without packets.
-            ServerContainerMultiplexer.INSTANCE.tick();
-            if (!windows.isEmpty()) closeAll();
+            closeAll();
             return;
         }
-        ServerContainerMultiplexer.INSTANCE.tick();
         for (final Window w : windows.values()) {
             w.update();
         }
-    }
-
-    public boolean ownsKeyShadow(final Window w) {
-        return router.ownsShadow(w);
-    }
-
-    public void releaseKeyShadow(final Window w) {
-        router.releaseIfOwner(w);
     }
 
     public void trackWindow(final Window window) {

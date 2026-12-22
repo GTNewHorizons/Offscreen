@@ -6,8 +6,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.WeakHashMap;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
@@ -23,7 +21,6 @@ import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
  */
 public final class ServerContainer {
 
-    /** 7.2. ACTIVE means "holds the active container". */
     public enum State {
         /** open on the server: the active container */
         OPEN,
@@ -41,13 +38,13 @@ public final class ServerContainer {
     public final Container clientContainer;
     public final int windowId;
     public final ContainerAdapter adapter;
-    /** The world interaction that opened it; replayed to reopen it. */
-    OpeningInteraction openedBy;
-    State state = State.OPEN;
+    /** Replayed to reopen the container. Without a replay, a paused container can't be activated again. */
+    public OpeningInteraction openedBy;
+    public State state = State.OPEN;
     private OverlayHint hint = OverlayHint.NONE;
     private long hintUntil;
 
-    ServerContainer(final Container clientContainer, final int windowId, final ContainerAdapter adapter,
+    public ServerContainer(final Container clientContainer, final int windowId, final ContainerAdapter adapter,
         final OpeningInteraction openedBy) {
         this.clientContainer = clientContainer;
         this.windowId = windowId;
@@ -56,13 +53,13 @@ public final class ServerContainer {
     }
 
     /** The player inventory: always there, nothing to replay. */
-    static ServerContainer playerInventory(final Container inventoryContainer) {
+    public static ServerContainer playerInventory(final Container inventoryContainer) {
         return new ServerContainer(inventoryContainer, 0, ContainerAdapter.VANILLA, OpeningInteraction.INVENTORY);
     }
 
     /** The client container's slots; 1.7.10 keeps them in a raw list. */
     @SuppressWarnings("unchecked")
-    List<Slot> slots() {
+    public List<Slot> slots() {
         return clientContainer.inventorySlots;
     }
 
@@ -74,42 +71,28 @@ public final class ServerContainer {
         return state;
     }
 
-    void setState(final State s) {
+    public void setState(final State s) {
         if (state != s && ContainerProtocolConfig.debugLog)
             ServerContainerMultiplexer.LOG.info("[Containers] {} -> {}", this, s);
         state = s;
     }
 
     /** Where to park the cursor stack: an empty slot of the player inventory that accepts it; the hotbar last. */
-    Optional<Slot> findParkingSlot(final ItemStack cursor) {
-        final InventoryPlayer inventory = Minecraft.getMinecraft().thePlayer.inventory;
+    public Optional<Slot> findParkingSlot(final ItemStack cursor) {
         return slots().stream()
-            .filter(s -> s.inventory == inventory && !s.getHasStack() && s.getSlotIndex() <= 35)
-            .filter(s -> s.isItemValid(cursor))
-            .min(Comparator.comparing(s -> s.getSlotIndex() < 9));
+            .filter(s -> !s.getHasStack() && s.isItemValid(cursor))
+            .filter(s -> adapter.playerInventoryIndex(s) >= 0 && adapter.playerInventoryIndex(s) < 36)
+            .min(Comparator.comparing(s -> adapter.playerInventoryIndex(s) < 9));
     }
 
-    /**
-     * Whether a closed container can come back: its opening interaction is replayed.
-     * One without is still only paused when closed, but closed for good on the server.
-     */
-    public boolean canReopen() {
-        return openedBy.canEverReopen();
-    }
-
-    /** Whether the container can be reopened right now. */
-    boolean canReopenNow() {
-        return openedBy.canReplayNow();
-    }
-
-    void showHint(final OverlayHint h) {
+    public void showHint(final OverlayHint h) {
         if (!h.shown) return;
         hint = h;
         hintUntil = System.currentTimeMillis() + 2500;
     }
 
     /** The hint shown over the views now, for 2.5 seconds after it was given. */
-    Optional<OverlayHint> shownHint() {
+    public Optional<OverlayHint> shownHint() {
         if (System.currentTimeMillis() >= hintUntil) return Optional.empty();
         return Optional.of(hint);
     }
@@ -119,13 +102,12 @@ public final class ServerContainer {
      * holds a stack, or an unclassified one does and {@code pinUnknownSlots} is set. A container
      * class without close logic is never pinned.
      */
-    boolean wouldDropItemsOnClose() {
+    public boolean wouldDropItemsOnClose() {
         if (!CLOSE_LOGIC.computeIfAbsent(clientContainer.getClass(), c -> adapter.hasCloseLogic(clientContainer)))
             return false;
 
-        final InventoryPlayer inventory = Minecraft.getMinecraft().thePlayer.inventory;
         for (final Slot slot : slots()) {
-            if (!slot.getHasStack() || slot.inventory == inventory) continue;
+            if (!slot.getHasStack() || adapter.playerInventoryIndex(slot) >= 0) continue;
             final SlotOnClose kind = adapter.slotOnClose(clientContainer, slot);
             if (kind == SlotOnClose.DROPS_ITEMS) return true;
             if (kind == SlotOnClose.UNKNOWN && ContainerProtocolConfig.pinUnknownSlots) return true;

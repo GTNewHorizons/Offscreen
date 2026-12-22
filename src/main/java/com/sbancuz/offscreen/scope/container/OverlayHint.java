@@ -15,15 +15,15 @@ public enum OverlayHint {
     HELD_ITEM_LEFT("offscreen.container.hint.held_item_left"),
     REFRESH_WOULD_LOSE("offscreen.container.hint.refresh_would_lose");
 
-    final String translationKey;
-    final boolean shown;
+    public final String translationKey;
+    public final boolean shown;
 
-    OverlayHint() {
+    private OverlayHint() {
         this.translationKey = "";
         this.shown = false;
     }
 
-    OverlayHint(final String translationKey) {
+    private OverlayHint(final String translationKey) {
         this.translationKey = translationKey;
         this.shown = true;
     }

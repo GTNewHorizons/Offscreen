@@ -35,7 +35,7 @@ public abstract class RoutingScope implements Scope {
 
     protected final ServerContainerMultiplexer multiplexer;
     /** The scope this one was entered in. */
-    RoutingScope enclosing;
+    private RoutingScope enclosing;
 
     protected RoutingScope(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
@@ -57,27 +57,27 @@ public abstract class RoutingScope implements Scope {
     }
 
     /** A click for the idle active container's window may be sent from here. */
-    boolean mayClick() {
+    protected boolean mayClick() {
         return actsForActiveView();
     }
 
     /** Packets sent from here are the multiplexer's own and pass unchecked. */
-    boolean isMultiplexer() {
+    protected boolean isMultiplexer() {
         return false;
     }
 
     /** Nothing sent from here reaches the server. */
-    boolean blocksOutbound() {
+    protected boolean blocksOutbound() {
         return enclosing.blocksOutbound();
     }
 
     /** What a mod payload no adapter knows does, when sent from here. */
-    PayloadEffect effectOfUnknownPayload() {
+    protected PayloadEffect effectOfUnknownPayload() {
         return enclosing.effectOfUnknownPayload();
     }
 
     /** A packet that acts on the open container, or a mod payload, was sent from here. */
-    void noteServerDependentSend() {}
+    protected void noteServerDependentSend() {}
 
     /** {@code displayGuiScreen} was called from here. */
     public void displayScreen(@Nullable final GuiScreen s, final Consumer<GuiScreen> vanilla) {
@@ -89,9 +89,9 @@ public abstract class RoutingScope implements Scope {
         enclosing.closeScreen(packet);
     }
 
-    /** Runs a screen change now, or after the run where the GUI must not see it happen (hosted). */
+    /** Runs a screen change once the running view code has returned, or now when no view code runs. */
     public void runAfterScope(final Runnable r) {
-        r.run();
+        enclosing.runAfterScope(r);
     }
 
     /** A handler changed the open container silently: check what is open once it has returned. */
@@ -141,11 +141,11 @@ public abstract class RoutingScope implements Scope {
     private Runnable routeCloseWindow(final Runnable send) {
         if (multiplexer.onMainThread() && multiplexer.knowsServerState() && actsForActiveView()) {
             final ScreenView v = view();
-            return followedBy(send, () -> v.close(false));
+            return followedBy(send, () -> runAfterScope(() -> v.close(false)));
         }
         ServerContainerMultiplexer.LOG.warn("[Containers] dropped C0D from an unhooked path");
         // the caller has cleared the client cursor
-        if (multiplexer.onMainThread() && multiplexer.isIdle()) multiplexer.resyncActive();
+        if (multiplexer.onMainThread() && multiplexer.isIdle()) multiplexer.refreshActive();
         return ServerProbes.NOTHING;
     }
 
@@ -173,7 +173,7 @@ public abstract class RoutingScope implements Scope {
         return followedBy(
             send,
             () -> multiplexer.probes()
-                .askIfOpen(0, o, ServerProbes.IGNORE, ServerProbes.NOTHING));
+                .attributeWorldUse(o));
     }
 
     /** A mod payload, or a vanilla {@code MC|} channel message. */

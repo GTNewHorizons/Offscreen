@@ -1,27 +1,29 @@
 package com.sbancuz.offscreen.scope.container.reopen;
 
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import javax.annotation.Nullable;
 
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C09PacketHeldItemChange;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 
 /** A use with the held item, replayed from a hotbar slot that holds the same item. */
-abstract class HeldItemUse extends DimensionBoundInteraction {
+public abstract class HeldItemUse extends DimensionBoundInteraction {
 
     private final boolean sneaking;
     /** The recorded item; null for an empty hand. */
     private final @Nullable ItemStack held;
     private final int hotbar;
-    /** Without a slot holding the item, the current slot stands in (block and entity uses without sneaking). */
+    /** Whether an empty hand or a block may replace a missing item. True for block and entity uses without sneaking. */
     private final boolean anySlot;
 
-    HeldItemUse(final EntityClientPlayerMP player, @Nullable final ItemStack held, final boolean anySlot) {
+    protected HeldItemUse(final EntityClientPlayerMP player, @Nullable final ItemStack held, final boolean anySlot) {
         super(player);
         this.sneaking = player.isSneaking();
         this.held = ItemStack.copyItemStack(held);
@@ -30,12 +32,12 @@ abstract class HeldItemUse extends DimensionBoundInteraction {
     }
 
     /** The use packet, with the stack in the replay slot. */
-    abstract Packet usePacket(@Nullable ItemStack stack);
+    protected abstract Packet usePacket(@Nullable ItemStack stack);
 
-    abstract boolean targetReachable();
+    protected abstract boolean targetReachable();
 
     @Override
-    final boolean reachableInDimension() {
+    protected final boolean reachableInDimension() {
         return replaySlot() >= 0 && targetReachable();
     }
 
@@ -55,8 +57,16 @@ abstract class HeldItemUse extends DimensionBoundInteraction {
         if (isRecordedItem(playerInventory.mainInventory[playerInventory.currentItem]))
             return playerInventory.currentItem;
         if (isRecordedItem(playerInventory.mainInventory[hotbar])) return hotbar;
-        for (int i = 0; i < 9; i++) if (isRecordedItem(playerInventory.mainInventory[i])) return i;
-        if (anySlot) return playerInventory.currentItem;
+
+        int slot = findHotbarSlot(this::isRecordedItem);
+        // a tool could change the target, such as a wrench that turns a machine
+        if (slot < 0 && anySlot) slot = findHotbarSlot(s -> s == null || s.getItem() instanceof ItemBlock);
+        return slot;
+    }
+
+    private int findHotbarSlot(final Predicate<ItemStack> matches) {
+        final ItemStack[] stacks = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < 9; i++) if (matches.test(stacks[i])) return i;
         return -1;
     }
 
@@ -66,7 +76,7 @@ abstract class HeldItemUse extends DimensionBoundInteraction {
     }
 
     @Override
-    final void replayPackets(final Consumer<Packet> send) {
+    protected final void replayPackets(final Consumer<Packet> send) {
         final EntityClientPlayerMP player = mc.thePlayer;
         final int current = player.inventory.currentItem;
         final int slot = replaySlot();

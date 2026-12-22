@@ -9,27 +9,27 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C02PacketUseEntity;
 
 /** A right click on an entity. */
-final class EntityRightClick extends HeldItemUse {
+public final class EntityRightClick extends HeldItemUse {
 
     private final TrackedEntity target;
 
-    EntityRightClick(final EntityClientPlayerMP player, final Entity target) {
+    public EntityRightClick(final EntityClientPlayerMP player, final Entity target) {
         super(player, player.getHeldItem(), true);
         this.target = new TrackedEntity(target);
     }
 
     @Override
-    boolean targetReachable() {
+    public boolean targetReachable() {
         return target.alive();
     }
 
     @Override
-    boolean goneInDimension() {
+    public boolean goneInDimension() {
         return target.gone();
     }
 
     @Override
-    Packet usePacket(@Nullable final ItemStack stack) {
+    public Packet usePacket(@Nullable final ItemStack stack) {
         return new C02PacketUseEntity(target.find(), C02PacketUseEntity.Action.INTERACT);
     }
 

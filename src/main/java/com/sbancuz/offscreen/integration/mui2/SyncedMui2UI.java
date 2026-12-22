@@ -47,8 +47,4 @@ public class SyncedMui2UI extends Mui2UI {
             Offscreen.LOG.warn("[Offscreen] synced MUI container tick failed", t);
         }
     }
-
-    /** The server session belongs to the container's record; nothing to do here. */
-    @Override
-    public void dispose() {}
 }

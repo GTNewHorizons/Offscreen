@@ -25,7 +25,7 @@ public final class GatedViewOverlay {
     private final ServerContainerMultiplexer multiplexer;
     private final Minecraft mc = Minecraft.getMinecraft();
 
-    GatedViewOverlay(final ServerContainerMultiplexer multiplexer) {
+    public GatedViewOverlay(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
     }
 
@@ -51,7 +51,7 @@ public final class GatedViewOverlay {
     }
 
     /** Whether a press at {@code x, y} hits the badge of a view gated by {@code b}. */
-    boolean badgeContains(final ServerContainer b, final int x, final int y) {
+    public boolean badgeContains(final ServerContainer b, final int x, final int y) {
         final int right = 10 + mc.fontRenderer.getStringWidth(badgeLabel(b));
         return y >= 2 && y < 14 && x >= 2 && x < right;
     }
@@ -71,7 +71,7 @@ public final class GatedViewOverlay {
         if (multiplexer.isDegraded()) return StatCollector.translateToLocal("offscreen.container.status.unknown");
         if (b == multiplexer.activeContainer() || b.state == State.REOPENING)
             return StatCollector.translateToLocal("offscreen.container.status.busy");
-        if (b.canReopen()) return StatCollector.translateToLocal("offscreen.container.status.snapshot");
+        if (b.openedBy.canEverReopen()) return StatCollector.translateToLocal("offscreen.container.status.snapshot");
         return StatCollector.translateToLocal("offscreen.container.status.paused");
     }
 

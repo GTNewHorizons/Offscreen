@@ -34,7 +34,7 @@ public final class HostedScreen<T extends HostUI> implements ScreenView {
     private int height = -1;
     private boolean resizeRequested = false;
 
-    HostedScreen(final Window window, final T ui) {
+    public HostedScreen(final Window window, final T ui) {
         this.window = window;
         this.ui = ui;
         this.mc = Minecraft.getMinecraft();
@@ -100,7 +100,7 @@ public final class HostedScreen<T extends HostUI> implements ScreenView {
      * While the entry runs, Minecraft's globals are its screen, the window's size, and as {@code openContainer} its
      * own container, else the gating one, else the inventory.
      */
-    ScreenScope screenScope() {
+    public ScreenScope screenScope() {
         Container open = mc.thePlayer.inventoryContainer;
         if (screen() instanceof GuiContainer gc) open = gc.inventorySlots;
         else if (gatingContainer() instanceof ServerContainer b) open = b.clientContainer;
@@ -134,8 +134,7 @@ public final class HostedScreen<T extends HostUI> implements ScreenView {
 
     @Override
     public boolean canPlace() {
-        return window.isOpen() && window.stack()
-            .contains(this);
+        return window.isOpen();
     }
 
     @Override

@@ -8,24 +8,24 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 
 /** A right click with an item in the air. */
-final class ItemRightClick extends HeldItemUse {
+public final class ItemRightClick extends HeldItemUse {
 
-    ItemRightClick(final EntityClientPlayerMP player, final ItemStack held) {
+    public ItemRightClick(final EntityClientPlayerMP player, final ItemStack held) {
         super(player, held, false);
     }
 
     @Override
-    boolean targetReachable() {
+    public boolean targetReachable() {
         return true;
     }
 
     @Override
-    boolean goneInDimension() {
+    public boolean goneInDimension() {
         return false;
     }
 
     @Override
-    Packet usePacket(@Nullable final ItemStack stack) {
+    public Packet usePacket(@Nullable final ItemStack stack) {
         return new C08PacketPlayerBlockPlacement(-1, -1, -1, 255, stack, 0f, 0f, 0f);
     }
 

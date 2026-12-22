@@ -8,27 +8,27 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 
 /** The inventory key while riding (C0B action 7). */
-final class MountInventoryKey extends DimensionBoundInteraction {
+public final class MountInventoryKey extends DimensionBoundInteraction {
 
     private final TrackedEntity mount;
 
-    MountInventoryKey(final EntityClientPlayerMP player, final Entity mount) {
+    public MountInventoryKey(final EntityClientPlayerMP player, final Entity mount) {
         super(player);
         this.mount = new TrackedEntity(mount);
     }
 
     @Override
-    boolean reachableInDimension() {
+    public boolean reachableInDimension() {
         return mount.alive() && mount.find() == mc.thePlayer.ridingEntity;
     }
 
     @Override
-    boolean goneInDimension() {
+    public boolean goneInDimension() {
         return mount.gone();
     }
 
     @Override
-    void replayPackets(final Consumer<Packet> send) {
+    public void replayPackets(final Consumer<Packet> send) {
         send.accept(new C0BPacketEntityAction(mc.thePlayer, 7));
     }
 

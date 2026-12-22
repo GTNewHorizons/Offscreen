@@ -38,11 +38,11 @@ public final class GatedViewInput {
     private final KeyBinding refreshKey = new KeyBinding("key.offscreen.refresh", Keyboard.KEY_F6, "key.offscreen");
     private @Nullable HeldPress held;
 
-    GatedViewInput(final ServerContainerMultiplexer multiplexer) {
+    public GatedViewInput(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
     }
 
-    void register() {
+    public void register() {
         ClientRegistry.registerKeyBinding(refreshKey);
     }
 
@@ -138,18 +138,18 @@ public final class GatedViewInput {
         if (refused != OverlayHint.NONE) held = null;
     }
 
-    /** Refreshes the contents of S: switches to S, and back to the active container F once S is open. */
-    private void refresh(final ServerContainer s) {
-        final ServerContainer f = multiplexer.activeContainer();
-        if (!multiplexer.isIdle() || s == f) return;
-        if (!f.canReopen()) {
-            s.showHint(OverlayHint.REFRESH_WOULD_LOSE); // F could not come back
+    /** Refreshes the contents of {@code target} by a switch to {@code target} and back to the active container. */
+    private void refresh(final ServerContainer target) {
+        final ServerContainer before = multiplexer.activeContainer();
+        if (!multiplexer.isIdle() || target == before) return;
+        if (!before.openedBy.canEverReopen()) {
+            target.showHint(OverlayHint.REFRESH_WOULD_LOSE);
             return;
         }
 
-        s.showHint(multiplexer.switchTo(s, false, ok -> {
-            // if the way back is refused, S stays the active container and F stays paused
-            if (ok) multiplexer.whenIdle(() -> f.showHint(multiplexer.switchTo(f, false, ServerProbes.IGNORE)));
+        target.showHint(multiplexer.switchTo(target, false, ok -> {
+            // if the way back is refused, the target stays active and the other container paused
+            if (ok) multiplexer.whenIdle(() -> before.showHint(multiplexer.switchTo(before, false, back -> {})));
         }));
     }
 }

@@ -10,14 +10,14 @@ import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.tileentity.TileEntity;
 
 /** A right click on a block. */
-final class BlockRightClick extends HeldItemUse {
+public final class BlockRightClick extends HeldItemUse {
 
     private final int x, y, z, face;
     private final float hitX, hitY, hitZ;
     private final Block block;
     private final @Nullable Class<?> tile;
 
-    BlockRightClick(final EntityClientPlayerMP player, final C08PacketPlayerBlockPlacement c) {
+    public BlockRightClick(final EntityClientPlayerMP player, final C08PacketPlayerBlockPlacement c) {
         super(player, c.func_149574_g(), true);
         x = c.func_149576_c();
         y = c.func_149571_d();
@@ -44,21 +44,23 @@ final class BlockRightClick extends HeldItemUse {
     }
 
     private boolean sameBlock() {
-        return mc.theWorld.getBlock(x, y, z) == block && tileClass() == tile;
+        // a running machine may swap blocks, such as the furnace and the lit furnace
+        if (tile != null) return tileClass() == tile;
+        return mc.theWorld.getBlock(x, y, z) == block;
     }
 
     @Override
-    boolean targetReachable() {
+    public boolean targetReachable() {
         return chunkLoaded() && sameBlock();
     }
 
     @Override
-    boolean goneInDimension() {
+    public boolean goneInDimension() {
         return chunkLoaded() && !sameBlock();
     }
 
     @Override
-    Packet usePacket(@Nullable final ItemStack stack) {
+    public Packet usePacket(@Nullable final ItemStack stack) {
         return new C08PacketPlayerBlockPlacement(x, y, z, face, stack, hitX, hitY, hitZ);
     }
 

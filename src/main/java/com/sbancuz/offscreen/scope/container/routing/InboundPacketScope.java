@@ -83,12 +83,12 @@ public final class InboundPacketScope extends RoutingScope {
     }
 
     @Override
-    boolean mayClick() {
+    public boolean mayClick() {
         return true;
     }
 
     @Override
-    PayloadEffect effectOfUnknownPayload() {
+    public PayloadEffect effectOfUnknownPayload() {
         return PayloadEffect.NEUTRAL;
     }
 
@@ -147,7 +147,7 @@ public final class InboundPacketScope extends RoutingScope {
     private void postHandle() {
         if (!multiplexer.isInWorld()) return; // the handler disconnected
         if (packet instanceof S2FPacketSetSlot s && s.func_149175_c() == -1) multiplexer.probes()
-            .onResyncEnded();
+            .onContentsComplete();
         if (respawn) {
             multiplexer.onRespawn();
             return;

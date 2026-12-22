@@ -10,3 +10,18 @@ offscreen.container.hint.cannot_reopen=Paused: it cannot be reopened from here
 offscreen.container.hint.not_reopened=The server did not reopen it
 offscreen.container.hint.held_item_left=Held item left in the inventory
 offscreen.container.hint.refresh_would_lose=Refresh would pause the active GUI for good
+
+key.offscreen=Offscreen
+key.offscreen.move=Move GUI to or from its own window
+key.offscreen.refresh=Refresh paused GUI
+key.offscreen.open=Test: open inventory
+key.offscreen.mui2_nei=Test: ModularUI2 with NEI
+key.offscreen.mui2_nonei=Test: ModularUI2 without NEI
+key.offscreen.mui2_synced=Test: synced ModularUI2
+
+offscreen.config.category.general=General
+offscreen.config.category.containers=Containers
+offscreen.config.category.debug=Debug
+offscreen.config.general.focused_fps=Focused window FPS
+offscreen.config.general.unfocused_fps=Unfocused window FPS
+offscreen.config.debug.enable_test_uis=Enable test UIs

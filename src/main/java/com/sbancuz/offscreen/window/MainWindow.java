@@ -18,7 +18,6 @@ import org.lwjglx.opengl.Display;
 
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
-import com.sbancuz.offscreen.scope.container.ContainerAdapter.PayloadEffect;
 import com.sbancuz.offscreen.scope.container.ScreenView;
 import com.sbancuz.offscreen.scope.container.ServerContainer;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
@@ -46,7 +45,7 @@ public final class MainWindow implements ScreenView {
     /** The innermost entered {@link ScreenScope}; null while no run has Minecraft's GUI globals. Kept by the scopes. */
     public @Nullable ScreenScope screenScope;
     /** The container screen under the free screen the main window shows now; it stays open. */
-    private @Nullable GuiScreen covered;
+    public @Nullable GuiScreen covered;
     /** The previous state, to regain ingame focus on a change only. */
     private boolean lastMainNull = true, lastActive = true;
 
@@ -81,10 +80,6 @@ public final class MainWindow implements ScreenView {
         }
     }
 
-    public @Nullable GuiScreen coveredScreen() {
-        return covered;
-    }
-
     /** Whether runTick is handling the main window's own screen, in a world. */
     private boolean handlesOwnScreen(final GuiScreen screen) {
         return !globalsBorrowed() && screen == mc.currentScreen && multiplexer.isInWorld();
@@ -117,7 +112,7 @@ public final class MainWindow implements ScreenView {
         new ViewScope(multiplexer, this, true).run(body);
     }
 
-    /** Drawn after the main window's screen: what the multiplexer shows over a view, and the MOVE key poll. */
+    /** Drawn after the main window's screen: what the multiplexer shows over a view, and the move key poll. */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onDrawScreenPost(final GuiScreenEvent.DrawScreenEvent.Post event) {
         if (globalsBorrowed() || event.gui != screen() || !multiplexer.isInWorld()) return;
@@ -164,23 +159,19 @@ public final class MainWindow implements ScreenView {
      */
     public void moveFromWindow(final Window w) {
         final HostedStack st = w.stack();
-        if (st.isEmpty() || screen() != null || !multiplexer.isInWorld()) return;
+        if (st.entries.isEmpty() || screen() != null || !multiplexer.isInWorld()) return;
         if (globalsBorrowed() || multiplexer.isSwitching()) return;
-        final int from = st.indexOf(st.boundBaseOf(st.top()));
-        final List<HostedScreen<?>> moving = new ArrayList<>(st.subList(from, st.size()));
-        st.removeElements(from, st.size());
+        final List<HostedScreen<?>> moving = st.takeTopPlace();
 
         for (final HostedScreen<?> e : moving) {
             if (showMoved(e.screen())) continue;
             // a GuiOpenEvent listener refused: undo
             showUnrouted(null);
             covered = null;
-            st.addAll(moving);
-            st.top()
-                .requestResize();
+            st.putBack(moving);
             return;
         }
-        if (st.isEmpty()) w.destroy();
+        if (st.entries.isEmpty()) w.destroy();
         else st.top()
             .requestResize();
     }
@@ -220,10 +211,11 @@ public final class MainWindow implements ScreenView {
 
     /** Removes the views of {@code b}; the covered one goes with the free screen over it. */
     public void removeViewsOf(final ServerContainer b) {
-        if (multiplexer.containerOf(screen()) == b) removeFromPlace();
-        if (covered == null || multiplexer.containerOf(covered) != b) return;
-        covered = null;
-        removeFromPlace();
+        final boolean isCovered = covered != null && multiplexer.containerOf(covered) == b;
+        if (isCovered) covered = null;
+        // a container screen shown here has already replaced `b`, such as `b` reopened
+        if (multiplexer.containerOf(screen()) == b || (isCovered && multiplexer.isFreeScreen(screen())))
+            removeFromPlace();
     }
 
     @Override
@@ -237,12 +229,6 @@ public final class MainWindow implements ScreenView {
         final GuiScreen s = screen();
         if (multiplexer.containerOf(s) == null && covered != null) uncover(s);
         else ScreenView.super.close(packet);
-    }
-
-    @Override
-    public PayloadEffect effectOfUnknownPayload() {
-        if (screen() == null) return PayloadEffect.NEUTRAL;
-        return ScreenView.super.effectOfUnknownPayload();
     }
 
     @Override
@@ -297,8 +283,6 @@ public final class MainWindow implements ScreenView {
         if (now == old) return null; // a cancelled GuiOpenEvent
         if (covered != null && now == covered) {
             covered = null;
-            // the contents may have changed under the free screen
-            if (isActiveView()) multiplexer.resyncActive();
             return null;
         }
 
@@ -323,11 +307,6 @@ public final class MainWindow implements ScreenView {
     /** The server closed the inventory: vanilla closes whatever the main window shows. */
     public void closeFreeScreen() {
         if (multiplexer.isFreeScreen(screen()) && covered == null) showUnrouted(null);
-    }
-
-    /** Disconnect: nothing is covered any more. */
-    public void forgetCover() {
-        covered = null;
     }
 
     /** The main window regains ingame focus when it has no screen, on the change and on OS focus. */

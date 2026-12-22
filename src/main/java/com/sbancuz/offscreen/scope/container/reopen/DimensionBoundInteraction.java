@@ -3,17 +3,17 @@ package com.sbancuz.offscreen.scope.container.reopen;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 
 /** An interaction in one dimension: in any other its target is gone. */
-abstract class DimensionBoundInteraction extends OpeningInteraction {
+public abstract class DimensionBoundInteraction extends OpeningInteraction {
 
     private final int dimension;
 
-    DimensionBoundInteraction(final EntityClientPlayerMP player) {
+    protected DimensionBoundInteraction(final EntityClientPlayerMP player) {
         this.dimension = player.dimension;
     }
 
-    abstract boolean reachableInDimension();
+    protected abstract boolean reachableInDimension();
 
-    abstract boolean goneInDimension();
+    protected abstract boolean goneInDimension();
 
     @Override
     public final boolean canReplayNow() {

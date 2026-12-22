@@ -10,7 +10,10 @@ import com.sbancuz.offscreen.scope.container.ContainerAdapter.PayloadEffect;
 import com.sbancuz.offscreen.scope.container.ScreenView;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
-/** Outside every other scope: the main window, acting for its view while it shows a container screen. */
+/**
+ * Routes code outside every other scope, such as world, tick, and event code. The main window's GUI runs in a
+ * {@link ViewScope}.
+ */
 public final class MainWindowScope extends RoutingScope {
 
     public MainWindowScope(final ServerContainerMultiplexer multiplexer) {
@@ -22,14 +25,20 @@ public final class MainWindowScope extends RoutingScope {
         return multiplexer.mainWindow.isActiveView();
     }
 
+    /** Mods click without a screen, such as to refill the hotbar. */
     @Override
-    boolean blocksOutbound() {
+    public boolean mayClick() {
+        return true;
+    }
+
+    @Override
+    public boolean blocksOutbound() {
         return false;
     }
 
     @Override
-    PayloadEffect effectOfUnknownPayload() {
-        return multiplexer.mainWindow.effectOfUnknownPayload();
+    public PayloadEffect effectOfUnknownPayload() {
+        return PayloadEffect.NEUTRAL;
     }
 
     @Override
@@ -40,6 +49,11 @@ public final class MainWindowScope extends RoutingScope {
     @Override
     public void closeScreen(final boolean packet) {
         multiplexer.mainWindow.onCloseRequested(packet);
+    }
+
+    @Override
+    public void runAfterScope(final Runnable r) {
+        r.run();
     }
 
     @Override

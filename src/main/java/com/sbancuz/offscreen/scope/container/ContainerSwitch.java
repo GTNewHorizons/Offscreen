@@ -5,7 +5,6 @@ import java.util.function.Consumer;
 
 import javax.annotation.Nullable;
 
-import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
@@ -16,21 +15,22 @@ import com.sbancuz.offscreen.scope.container.ServerContainer.State;
  * settle what opened, unpark.
  * One runs at a time; the multiplexer holds it while it runs.
  */
-final class ContainerSwitch {
+public final class ContainerSwitch {
 
     private final ServerContainerMultiplexer multiplexer;
-    final ServerContainer from;
+    public final ServerContainer from;
     /** The target; replaced by the container the server opens for it. */
-    ServerContainer to;
+    public ServerContainer to;
     private final boolean keepParked;
     private final Consumer<Boolean> done;
     private int parkIndex;
     /** The parked cursor stack; null when the cursor was empty. */
     private @Nullable ItemStack parked;
-    private boolean waitingForPark;
+    /** The server hasn't accepted the park yet, and {@link #from} is still open. */
+    public boolean waitingForPark;
 
-    ContainerSwitch(final ServerContainerMultiplexer multiplexer, final ServerContainer to, final boolean keepParked,
-        final Consumer<Boolean> done) {
+    public ContainerSwitch(final ServerContainerMultiplexer multiplexer, final ServerContainer to,
+        final boolean keepParked, final Consumer<Boolean> done) {
         this.multiplexer = multiplexer;
         this.from = multiplexer.activeContainer();
         this.to = to;
@@ -39,7 +39,7 @@ final class ContainerSwitch {
     }
 
     /** A loaded cursor is parked in a free slot first, and the server must accept it before anything closes. */
-    void start() {
+    public void start() {
         final ItemStack cursor = multiplexer.cursorStack();
         if (cursor == null) {
             releaseAndReopen();
@@ -49,13 +49,9 @@ final class ContainerSwitch {
         final Slot park = from.findParkingSlot(cursor)
             .orElseThrow(); // checked before the switch started
         final ItemStack stack = cursor.copy();
-        parkIndex = park.getSlotIndex();
+        parkIndex = from.adapter.playerInventoryIndex(park);
         waitingForPark = true;
         multiplexer.clickSlot(from, park.slotNumber, ok -> afterPark(ok, stack));
-    }
-
-    boolean isParking() {
-        return waitingForPark;
     }
 
     private void afterPark(final boolean ok, final ItemStack stack) {
@@ -65,49 +61,47 @@ final class ContainerSwitch {
             releaseAndReopen();
             return;
         }
-        // the server resynced; F keeps the active container
+        // the server has sent the contents again, and `from` stays open
         multiplexer.switchEnded();
         to.showHint(OverlayHint.PARK_FAILED);
         notifyDone(false);
     }
 
     /**
-     * Closes F, replays T's opening interaction and asks whether the inventory is open, in one
-     * batch. Then exactly one of three
-     * things is observed: T opens, which voids the question; the inventory is open (the
-     * server did not reopen T); or it is not (something opened that was not shown).
+     * Closes {@link #from}, replays the opening interaction of {@link #to} and asks whether the inventory is open, in
+     * one batch. When {@link #to} opens, the question is void. When the inventory is open, {@link #to} is the inventory
+     * or wasn't reopened. Otherwise something opened that was not shown.
      */
     private void releaseAndReopen() {
-        if (!from.isPlayerInventory()) from.adapter.closeOnServer(from, multiplexer, !from.canReopen());
+        if (!from.isPlayerInventory()) from.adapter.closeOnServer(from, multiplexer, !from.openedBy.canEverReopen());
         to.openedBy.replay(multiplexer::sendAsMultiplexer);
         multiplexer.probes()
-            .checkOpen(0, this::landedAtPlayerInventory, multiplexer::resetToPlayerInventory);
+            .ask(multiplexer.playerInventory(), this::landedAtPlayerInventory, multiplexer::resetToPlayerInventory);
     }
 
-    /** The server has the inventory open. Unless T is the inventory, its reopen failed and it stays paused. */
+    /**
+     * The server has the inventory open. When {@link #to} is another container, the reopening failed.
+     */
     private void landedAtPlayerInventory() {
         multiplexer.pauseContainer(from);
-        multiplexer.setActive(multiplexer.playerInventory());
+        multiplexer.active = multiplexer.playerInventory();
         final boolean ok = to.isPlayerInventory();
         if (!ok) to.showHint(OverlayHint.NOT_REOPENED);
-        multiplexer.resyncActiveThen(() -> unpark(ok));
+        unpark(ok);
     }
 
-    /** The server opened T as {@code b}; a probe of its window confirms it. */
-    void onTargetOpened(final ServerContainer b) {
+    /** The server opened {@link #to} again, as {@code b}. */
+    public void onTargetOpened(final ServerContainer b) {
         final ServerContainer old = to;
         b.openedBy = old.openedBy;
         to = b;
         multiplexer.pauseContainer(from);
-        multiplexer.setActive(b);
+        multiplexer.active = b;
         multiplexer.closeContainer(old);
 
-        // a second open supersedes the first: only the probe of the current one counts
+        // what opened may be unrequested, and closed again by the batch: then the server opens another one
         multiplexer.probes()
-            .checkOpen(
-                b.windowId,
-                () -> { if (multiplexer.activeContainer() == b) unpark(true); },
-                () -> { if (multiplexer.activeContainer() == b) multiplexer.resetToPlayerInventory(); });
+            .ask(b, () -> unpark(true), multiplexer::resetToPlayerInventory);
     }
 
     /** Picks the parked stack up again through the active container's slot for the same inventory index. */
@@ -134,10 +128,9 @@ final class ContainerSwitch {
     /** The active container's slot for the parked inventory index, if it still holds the parked stack. */
     private Optional<Slot> unparkSlot(final ServerContainer f) {
         if (keepParked || multiplexer.cursorStack() != null) return Optional.empty();
-        final InventoryPlayer inventory = multiplexer.mc.thePlayer.inventory;
         return f.slots()
             .stream()
-            .filter(s -> s.inventory == inventory && s.getSlotIndex() == parkIndex)
+            .filter(s -> f.adapter.playerInventoryIndex(s) == parkIndex)
             .filter(s -> ItemStack.areItemStacksEqual(s.getStack(), parked))
             .reduce((first, last) -> last);
     }
@@ -151,7 +144,7 @@ final class ContainerSwitch {
     }
 
     /** Ends the transaction; a target that was not reached is paused again. */
-    void notifyDone(final boolean ok) {
+    public void notifyDone(final boolean ok) {
         if (to.state == State.REOPENING) to.setState(State.PAUSED);
         done.accept(ok);
     }

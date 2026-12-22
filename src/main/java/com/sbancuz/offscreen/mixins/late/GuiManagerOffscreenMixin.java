@@ -19,15 +19,9 @@ public abstract class GuiManagerOffscreenMixin {
     private static final String OPEN_FROM_CLIENT = "openFromClient(IILcom/cleanroommc/modularui/api/UIFactory;"
         + "Lnet/minecraft/network/PacketBuffer;Lnet/minecraft/client/entity/EntityPlayerSP;)V";
 
-    @Inject(method = OPEN_FROM_CLIENT, at = @At("HEAD"), remap = false)
-    private static void offscreen$arrivalHead(final int windowId, final int networkId, final UIFactory factory,
-        final PacketBuffer data, final EntityPlayerSP player, final CallbackInfo ci) {
-        Mui2Adapter.onOpenFromClient(networkId);
-    }
-
     @Inject(method = OPEN_FROM_CLIENT, at = @At("RETURN"), remap = false)
-    private static void offscreen$arrivalReturn(final int windowId, final int networkId, final UIFactory factory,
+    private static void offscreen$recordNetworkId(final int windowId, final int networkId, final UIFactory factory,
         final PacketBuffer data, final EntityPlayerSP player, final CallbackInfo ci) {
-        Mui2Adapter.onOpenFromClient(-1);
+        Mui2Adapter.INSTANCE.networkIds.put(player.openContainer, networkId);
     }
 }

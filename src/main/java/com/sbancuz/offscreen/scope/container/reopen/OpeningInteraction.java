@@ -18,7 +18,7 @@ import com.sbancuz.offscreen.scope.container.ArrivalCause;
  */
 public abstract class OpeningInteraction implements ArrivalCause {
 
-    final Minecraft mc = Minecraft.getMinecraft();
+    protected final Minecraft mc = Minecraft.getMinecraft();
 
     /** Cannot be reopened: closing it on the server is final. */
     public static final OpeningInteraction NONE = new NoInteraction(false, "NONE");
@@ -59,8 +59,7 @@ public abstract class OpeningInteraction implements ArrivalCause {
      */
     public abstract boolean targetGoneForGood();
 
-    /** The replay sequence of 10.2. */
-    abstract void replayPackets(Consumer<Packet> send);
+    protected abstract void replayPackets(Consumer<Packet> send);
 
     /** Sends the replay sequence as one batch, if the static conditions still hold. */
     public final void replay(final Consumer<Packet> send) {
