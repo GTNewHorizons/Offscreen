@@ -26,6 +26,7 @@ import org.lwjglx.opengl.Display;
 
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
+import com.sbancuz.offscreen.api.WindowObserver;
 import com.sbancuz.offscreen.config.OffscreenConfig;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.mixins.early.MinecraftAccessor;
@@ -60,6 +61,7 @@ public final class Window {
     private final Renderer renderer = new Renderer(presentPath.colorInternalFormat());
     /** The lwjgl input the hosted screens read; SDL events are recorded into it as they are drained. */
     private final HostedInput input = new HostedInput(() -> sdlPtr);
+    final WindowObservers observers = new WindowObservers();
     private final HostedStack screenStack = new HostedStack(this, input);
 
     @Getter
@@ -157,6 +159,17 @@ public final class Window {
         return sdlPtr != 0L && !isDestroyPending;
     }
 
+    /** Client thread only. */
+    public void addObserver(final WindowObserver observer) {
+        if (!isOpen()) throw new IllegalStateException("Window is closed");
+        observers.add(observer);
+    }
+
+    /** Client thread only. */
+    public void removeObserver(final WindowObserver observer) {
+        observers.remove(observer);
+    }
+
     private void abandonCreation() {
         final long window = sdlPtr;
         MainThreadExec.runOnMainThread(() -> {
@@ -182,7 +195,11 @@ public final class Window {
         Driver.INSTANCE.removeWindow(this);
         closedSdlPtr = sdlPtr;
         sdlPtr = 0L;
-        screenStack.disposeAll();
+        try {
+            screenStack.disposeAll();
+        } finally {
+            observers.closed();
+        }
     }
 
     public void onFrameSubmitted() {
@@ -266,7 +283,8 @@ public final class Window {
             final long now = System.currentTimeMillis();
             final float partialTicks = ((MinecraftAccessor) mc).getTimer().renderPartialTicks;
 
-            screenStack.runScoped(s -> {
+            final HostedScreen<?> screen = screenStack.top();
+            final boolean drawn = screenStack.runAndCheck(s -> {
                 if (s.needsResize(guiWidth, guiHeight)) {
                     s.resize(guiWidth, guiHeight);
                 }
@@ -274,6 +292,11 @@ public final class Window {
                 s.draw(mc, mouseX, mouseY, partialTicks, now);
                 ServerContainerMultiplexer.INSTANCE.overlay.draw(screenStack, guiWidth, guiHeight);
             });
+            if (drawn && !screen.isReplacedOnInit() && isOpen() && !observers.isEmpty()) {
+                // The screen can leave another framebuffer bound
+                renderer.bindTarget();
+                observers.frameReady(pixelWidth, pixelHeight);
+            }
         } finally {
             renderer.endFrame(mc);
         }
@@ -469,14 +492,16 @@ public final class Window {
         if (!isOpen() || screenStack.entries.isEmpty()) return;
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
         if (!pollInput()) return;
-        screenStack.runScoped(s -> {
-            if (screenStack.receivesInput()) input.deliverListenerEvents();
+        final boolean receivesInput = screenStack.receivesInput();
+        final boolean handled = screenStack.runAndCheck(s -> {
+            if (receivesInput) input.deliverListenerEvents();
             else input.discardListenerEvents();
             ServerContainerMultiplexer.INSTANCE.gatedInput.handleInput(screenStack, s::handleInput);
             final GuiScreen screen = s.getGuiScreen();
             final boolean isShown = Minecraft.getMinecraft().currentScreen == screen && screenStack.screen() == screen;
             if (isShown && screenStack.receivesInput()) s.update();
         });
+        if (handled && receivesInput && isOpen()) observers.inputHandled();
     }
 
     /** @param refreshRate in Hz, or 0 when SDL doesn't have the rate of the window's display */
