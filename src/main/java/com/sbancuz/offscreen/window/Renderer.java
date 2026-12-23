@@ -93,7 +93,7 @@ public final class Renderer {
     }
 
     private void setUpTarget(final int width, final int height, final int guiWidth, final int guiHeight) {
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+        bindTarget();
         GL11.glViewport(0, 0, width, height);
         GL11.glClearColor(clearR, clearG, clearB, clearA);
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_STENCIL_BUFFER_BIT);
@@ -116,6 +116,10 @@ public final class Renderer {
         GL11.glLoadIdentity();
 
         GL11.glTranslatef(0f, 0f, -2000f);
+    }
+
+    public void bindTarget() {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
     }
 
     public void endFrame(final Minecraft mc) {

@@ -58,8 +58,11 @@ public final class HostedScreen<T extends HostUI> {
 
     public void draw(Minecraft mc, int mouseX, int mouseY, float partialTicks, long now) {
         bgSuppressed = screen.getGuiScreen();
-        screen.draw(mc, mouseX, mouseY, partialTicks, now);
-        bgSuppressed = null;
+        try {
+            screen.draw(mc, mouseX, mouseY, partialTicks, now);
+        } finally {
+            bgSuppressed = null;
+        }
     }
 
     public void requestResize() {

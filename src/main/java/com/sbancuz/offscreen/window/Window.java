@@ -30,6 +30,7 @@ import org.lwjglx.opengl.Display;
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
+import com.sbancuz.offscreen.api.WindowObserver;
 import com.sbancuz.offscreen.config.OffscreenConfig;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
@@ -64,7 +65,8 @@ public final class Window {
     private final Renderer renderer = new Renderer(presentPath.colorInternalFormat());
     /** The lwjgl input the hosted screens read; SDL events are recorded into it as they are drained. */
     private final HostedInput input = new HostedInput();
-    private final HostedStack screenStack = new HostedStack(input);
+    private final WindowObservers observers = new WindowObservers();
+    private final HostedStack screenStack = new HostedStack(input, observers);
 
     @Getter
     private int pixelWidth = DEFAULT_WIDTH;
@@ -161,6 +163,17 @@ public final class Window {
         return sdlPtr != 0L;
     }
 
+    /** Client thread only. */
+    public void addObserver(final WindowObserver observer) {
+        if (!isOpen()) throw new IllegalStateException("Window is closed");
+        observers.add(observer);
+    }
+
+    /** Client thread only. */
+    public void removeObserver(final WindowObserver observer) {
+        observers.remove(observer);
+    }
+
     private void abandonCreation() {
         final long window = sdlPtr;
         MainThreadExec.runOnMainThread(() -> {
@@ -186,7 +199,11 @@ public final class Window {
         freeRing();
         restoreMcContext();
         Driver.INSTANCE.removeWindow(this);
-        disposeStack();
+        try {
+            disposeStack();
+        } finally {
+            observers.closed();
+        }
     }
 
     public void onFrameSubmitted() {
@@ -266,6 +283,11 @@ public final class Window {
                 }
                 s.draw(mc, mouseX, mouseY, partialTicks, now);
             });
+            if (!observers.isEmpty()) {
+                // The screen can leave another framebuffer bound
+                renderer.bindTarget();
+                observers.frameReady(pixelWidth, pixelHeight);
+            }
         } finally {
             renderer.endFrame(mc);
         }
@@ -514,11 +536,12 @@ public final class Window {
         if (!isOpen() || screenStack.isEmpty()) return;
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
         if (!pollInput()) return;
-        screenStack.runScoped(pixelWidth, pixelHeight, s -> {
+        final boolean handled = screenStack.runScoped(pixelWidth, pixelHeight, s -> {
             input.deliverListenerEvents();
             s.handleInput();
             s.update();
         });
+        if (handled) observers.inputHandled();
         destroyIfEmpty();
     }
 
