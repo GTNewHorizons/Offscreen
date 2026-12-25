@@ -25,16 +25,14 @@ public interface WindowObserver extends Scope {
     default void onInputHandled() {}
 
     /**
-     * The screen is drawn, but not yet presented. Its framebuffer is bound in Minecraft's context with every present
-     * path, so it can be read there. Restore any GL state you change.
+     * The screen is drawn, but not yet presented. Use {@link WindowFrame#readPixels} to get its contents.
      * <p>
-     * This runs on the render thread in every frame of the window, so slow work here, such as a synchronous
-     * {@code glReadPixels}, directly lowers the frame rate of the whole game.
-     *
-     * @param width  in framebuffer pixels
-     * @param height in framebuffer pixels
+     * The frame's framebuffer is bound in Minecraft's context with every present path. Restore any GL state you change.
+     * <p>
+     * This runs on the render thread in every frame of the window, so slow work here directly lowers the frame rate of
+     * the whole game.
      */
-    default void onFrameReady(final int width, final int height) {}
+    default void onFrameReady(final WindowFrame frame) {}
 
     /** A hosted screen action or the screen change after it threw. Offscreen also logs the error. */
     default void onGuiError(final Throwable error) {}

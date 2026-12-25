@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 import com.sbancuz.offscreen.Offscreen;
+import com.sbancuz.offscreen.api.WindowFrame;
 import com.sbancuz.offscreen.api.WindowObserver;
 import com.sbancuz.offscreen.scope.Scope;
 
@@ -52,8 +53,8 @@ public final class WindowObservers implements Scope {
         notifyObservers(WindowObserver::onInputHandled);
     }
 
-    public void frameReady(final int width, final int height) {
-        notifyObservers(observer -> observer.onFrameReady(width, height));
+    public void frameReady(final WindowFrame frame) {
+        notifyObservers(observer -> observer.onFrameReady(frame));
     }
 
     public void guiError(final Throwable error) {

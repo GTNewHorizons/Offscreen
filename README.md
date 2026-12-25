@@ -47,15 +47,17 @@ Add and remove observers on the client thread. Callbacks run synchronously, so k
 ```java
 window.addObserver(new WindowObserver() {
     @Override
-    public void onFrameReady(int width, int height) {
-        readFramebuffer(width, height);
+    public void onFrameReady(WindowFrame frame) {
+        if (!screenshotRequested) return;
+        screenshotRequested = false;
+        saveScreenshot(frame.width(), frame.height(), frame.readPixels());
     }
 });
 ```
 
 - `enter` and `restore` surround every action of the hosted screen.
 - `onInputHandled` runs after the screen handled the input of a client tick. A drawn frame doesn't mean that.
-- `onFrameReady` runs with the drawn framebuffer bound, before it is presented. Slow work here lowers the frame rate of the whole game.
+- `onFrameReady` runs after the window is drawn, before it is presented. `readPixels()` returns the frame as ARGB pixels from the top left, with both OpenGL and SDL GPU. It waits for the GPU, so don't call it every frame.
 - `onGuiError` receives the errors that Offscreen catches from the screen.
 - `onClosed` runs once the window is destroyed.
 

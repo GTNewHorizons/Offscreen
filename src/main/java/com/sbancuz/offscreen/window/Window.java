@@ -286,7 +286,7 @@ public final class Window {
             if (!observers.isEmpty()) {
                 // The screen can leave another framebuffer bound
                 renderer.bindTarget();
-                observers.frameReady(pixelWidth, pixelHeight);
+                observers.frameReady(renderer);
             }
         } finally {
             renderer.endFrame(mc);

@@ -126,8 +126,8 @@ public final class GlPresentPath implements PresentPath {
             attachedGeneration = source.targetGeneration();
         }
         GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, 0);
-        final int srcW = source.targetWidth();
-        final int srcH = source.targetHeight();
+        final int srcW = source.width();
+        final int srcH = source.height();
         final int dw = Math.max(pixelWidth, 1);
         final int dh = Math.max(pixelHeight, 1);
         GL11.glViewport(0, 0, dw, dh);
