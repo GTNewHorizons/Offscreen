@@ -1,23 +1,28 @@
 package com.sbancuz.offscreen.window;
 
 import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 
 import javax.annotation.Nullable;
 
 import net.minecraft.client.Minecraft;
 
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.EXTFramebufferObject;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 
 import com.sbancuz.offscreen.Offscreen;
+import com.sbancuz.offscreen.api.WindowFrame;
 import com.sbancuz.offscreen.config.OffscreenConfig;
 
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
 @Lwjgl3Aware
-public final class Renderer {
+public final class Renderer implements WindowFrame {
 
     private int targetFps = OffscreenConfig.focusedFps;
     private int step = 1000 / targetFps;
@@ -93,7 +98,7 @@ public final class Renderer {
     }
 
     private void setUpTarget(final int width, final int height, final int guiWidth, final int guiHeight) {
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+        bindTarget();
         GL11.glViewport(0, 0, width, height);
         GL11.glClearColor(clearR, clearG, clearB, clearA);
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_STENCIL_BUFFER_BIT);
@@ -116,6 +121,10 @@ public final class Renderer {
         GL11.glLoadIdentity();
 
         GL11.glTranslatef(0f, 0f, -2000f);
+    }
+
+    public void bindTarget() {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
     }
 
     public void endFrame(final Minecraft mc) {
@@ -142,12 +151,44 @@ public final class Renderer {
         return colorTexture;
     }
 
-    public int targetWidth() {
+    @Override
+    public int width() {
         return bufferWidth;
     }
 
-    public int targetHeight() {
+    @Override
+    public int height() {
         return bufferHeight;
+    }
+
+    @Override
+    public int[] readPixels() {
+        final int width = bufferWidth;
+        final int height = bufferHeight;
+        final IntBuffer buffer = BufferUtils.createIntBuffer(width * height);
+        // Also saves the pixel pack buffer binding
+        GL11.glPushClientAttrib(GL11.GL_CLIENT_PIXEL_STORE_BIT);
+        try {
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 4);
+            GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SWAP_BYTES, GL11.GL_FALSE);
+            GL11.glReadPixels(0, 0, width, height, GL12.GL_BGRA, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, buffer);
+        } finally {
+            GL11.glPopClientAttrib();
+        }
+
+        final int[] pixels = new int[width * height];
+        // OpenGL's first row is the bottom one
+        for (int y = height - 1; y >= 0; y--) {
+            buffer.get(pixels, y * width, width);
+        }
+        for (int i = 0; i < pixels.length; i++) {
+            pixels[i] |= 0xFF000000;
+        }
+        return pixels;
     }
 
     public long targetGeneration() {

@@ -13,6 +13,7 @@ import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
 import com.sbancuz.offscreen.compat.ModCompat;
 import com.sbancuz.offscreen.integration.nei.NeiScope;
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.window.input.HostedInput;
 
@@ -21,9 +22,11 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 public class HostedStack extends ObjectArrayList<HostedScreen<?>> {
 
     private final ScopePipeline windowScopes;
+    private final WindowObservers observers;
 
     /** {@code input} is the window's lwjgl input, live while any of its screens runs. */
-    public HostedStack(final HostedInput input) {
+    public HostedStack(final HostedInput input, final WindowObservers observers) {
+        this.observers = observers;
         windowScopes = ScopePipeline.builder()
             .always(input)
             .ifMod(ModCompat.NEI, () -> new NeiScope(this::resolveCurrentContainer))
@@ -64,39 +67,37 @@ public class HostedStack extends ObjectArrayList<HostedScreen<?>> {
     /**
      * Runs {@code action} on the top screen in its scopes. Minecraft's display size is the window's pixel size
      * throughout, scopes included, so code sizing itself from it ({@code ScaledResolution}, scissor math, vanilla's
-     * mouse conversion) sizes itself for this window.
+     * mouse conversion) sizes itself for this window. Returns false if it threw.
      */
-    public void runScoped(final int pixelWidth, final int pixelHeight,
+    public boolean runScoped(final int pixelWidth, final int pixelHeight,
         final Consumer<HostedScreen<? extends HostUI>> action) {
         final Minecraft mc = Minecraft.getMinecraft();
         final HostedScreen<?> screen = top();
         final GuiScreen savedScreen = mc.currentScreen;
         final int mainWidth = mc.displayWidth, mainHeight = mc.displayHeight;
-        boolean poisoned = false;
 
         mc.displayWidth = pixelWidth;
         mc.displayHeight = pixelHeight;
-        windowScopes.enter();
         try {
-            screen.scope()
-                .enter();
-
+            windowScopes.enter();
+            observers.enter();
             try {
-                action.accept(screen);
-            } catch (final Throwable t) {
-                poisoned = true;
-                Offscreen.LOG.error("[Offscreen] scoped action failed", t);
-            } finally {
-                if (!poisoned) {
-                    try {
-                        handleScreenChange(savedScreen);
-                    } catch (final Throwable t) {
-                        Offscreen.LOG.error("[Offscreen] screen-change handling failed", t);
-                    }
+                final Scope screenScope = screen.scope();
+                screenScope.enter();
+                try {
+                    action.accept(screen);
+                    handleScreenChange(savedScreen);
+                } finally {
+                    screenScope.restore();
                 }
-                screen.scope()
-                    .restore();
+            } finally {
+                observers.restore();
             }
+            return true;
+        } catch (final Throwable t) {
+            Offscreen.LOG.error("[Offscreen] scoped action failed", t);
+            observers.guiError(t);
+            return false;
         } finally {
             windowScopes.restore();
             mc.displayWidth = mainWidth;
