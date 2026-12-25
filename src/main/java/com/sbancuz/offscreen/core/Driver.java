@@ -1,7 +1,9 @@
 package com.sbancuz.offscreen.core;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -20,6 +22,7 @@ public class Driver {
     public static final Driver INSTANCE = new Driver();
 
     private final Map<Integer, Window> windows = new ConcurrentHashMap<>();
+    private final List<Window> closedWindows = new ArrayList<>();
     private final InputRouter router = new InputRouter(windows);
     public final MainWindow mainWindow = new MainWindow();
 
@@ -45,6 +48,20 @@ public class Driver {
         SessionRegistry.INSTANCE.tickAll();
     }
 
+    public void onFrameSubmitted() {
+        for (final Window w : windows.values()) {
+            w.onFrameSubmitted();
+        }
+        closedWindows.forEach(Window::releaseClosedWindow);
+        closedWindows.clear();
+    }
+
+    public void onShutdown() {
+        for (final Window w : windows.values()) {
+            w.awaitPresentation();
+        }
+    }
+
     public void trackWindow(final Window window) {
         if (windows.containsKey(window.getId())) return;
         windows.put(window.getId(), window);
@@ -54,6 +71,7 @@ public class Driver {
         if (!windows.containsKey(window.getId())) return;
         router.releaseIfOwner(window);
         windows.remove(window.getId());
+        closedWindows.add(window);
     }
 
     public Collection<Window> getWindows() {

@@ -1,7 +1,6 @@
 package com.sbancuz.offscreen.window;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.function.Consumer;
 
@@ -19,18 +18,19 @@ import org.lwjgl.sdl.SDLKeyboard;
 import org.lwjgl.sdl.SDLKeycode;
 import org.lwjgl.sdl.SDLVideo;
 import org.lwjgl.sdl.SDL_CommonEvent;
+import org.lwjgl.sdl.SDL_DisplayMode;
 import org.lwjgl.sdl.SDL_Event;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjglx.input.KeyCodes;
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
-import org.lwjglx.opengl.ContextGL;
 import org.lwjglx.opengl.Display;
-import org.lwjglx.opengl.DrawableGL;
 
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
+import com.sbancuz.offscreen.config.OffscreenConfig;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
 import com.sbancuz.offscreen.mixins.early.MinecraftAccessor;
@@ -49,16 +49,20 @@ public final class Window {
     public static final int DEFAULT_WIDTH = 1280;
     public static final int DEFAULT_HEIGHT = 800;
     private static final int RING_CAPACITY = 256;
+    private static final long INVISIBLE_FLAGS = SDLVideo.SDL_WINDOW_HIDDEN | SDLVideo.SDL_WINDOW_MINIMIZED
+        | SDLVideo.SDL_WINDOW_OCCLUDED;
 
     @Getter
     private volatile int id;
     private long sdlPtr;
-    private ContextGL sharedContext;
+    private long closedSdlPtr;
+    private final PresentPath presentPath = PresentPath.create();
 
     @Getter
     private final String title;
 
-    private final Renderer renderer = new Renderer();
+    // Must come after presentPath.
+    private final Renderer renderer = new Renderer(presentPath.colorInternalFormat());
     /** The lwjgl input the hosted screens read; SDL events are recorded into it as they are drained. */
     private final HostedInput input = new HostedInput();
     private final HostedStack screenStack = new HostedStack(input);
@@ -67,6 +71,8 @@ public final class Window {
     private int pixelWidth = DEFAULT_WIDTH;
     @Getter
     private int pixelHeight = DEFAULT_HEIGHT;
+
+    private volatile WindowState windowState = new WindowState(DEFAULT_WIDTH, DEFAULT_HEIGHT, false, 0);
 
     private int guiWidth = 0;
     private int guiHeight = 0;
@@ -85,86 +91,123 @@ public final class Window {
     public Window(final String title) {
         this.title = title;
 
-        if (!MainThreadExec.runOnMainThread(() -> SDLInit.SDL_Init(SDLInit.SDL_INIT_VIDEO))) {
-            Offscreen.LOG.error("[Offscreen] SDL_Init failed: {}", sdlError());
+        if (!MainThreadExec.runOnMainThread(() -> logFailure("SDL_Init", SDLInit.SDL_Init(SDLInit.SDL_INIT_VIDEO)))) {
+            abandonCreation();
             return;
         }
 
-        Display.glContextMutex.lock();
-        try {
-            if (!(Display.getDrawable() instanceof DrawableGL drawable)) {
-                Offscreen.LOG.error(
-                    "[Offscreen] unexpected drawable type {}",
-                    Display.getDrawable()
-                        .getClass());
-                return;
-            }
-            sharedContext = drawable.createSharedContext();
-        } finally {
-            Display.glContextMutex.unlock();
+        if (!presentPath.prepare()) {
+            abandonCreation();
+            return;
         }
 
         restoreMcContext();
 
-        sdlPtr = MainThreadExec.runOnMainThread(
-            () -> SDLVideo.SDL_CreateWindow(
-                title,
-                DEFAULT_WIDTH,
-                DEFAULT_HEIGHT,
-                SDLVideo.SDL_WINDOW_OPENGL | SDLVideo.SDL_WINDOW_RESIZABLE | SDLVideo.SDL_WINDOW_HIDDEN));
+        final long windowFlags = presentPath.windowFlags() | SDLVideo.SDL_WINDOW_RESIZABLE | SDLVideo.SDL_WINDOW_HIDDEN;
+        sdlPtr = MainThreadExec.runOnMainThread(() -> {
+            final long created = SDLVideo.SDL_CreateWindow(title, DEFAULT_WIDTH, DEFAULT_HEIGHT, windowFlags);
+            logFailure("SDL_CreateWindow", created != 0L);
+            return created;
+        });
         restoreMcContext();
 
         if (sdlPtr == 0L) {
-            Offscreen.LOG.error("[Offscreen] SDL_CreateWindow failed: {}", sdlError());
+            abandonCreation();
             return;
         }
 
         id = SDLVideo.SDL_GetWindowID(sdlPtr);
 
-        if (!SDLVideo.SDL_GL_MakeCurrent(sdlPtr, sharedContext.sdlContext)) {
-            Offscreen.LOG.error("[Offscreen] SDL_GL_MakeCurrent failed: {}", sdlError());
+        if (!presentPath.attach(sdlPtr)) {
+            abandonCreation();
             return;
         }
-        SDLVideo.SDL_GL_SetSwapInterval(0);
         restoreMcContext();
-
-        probeDrawableSize();
 
         Driver.INSTANCE.trackWindow(this);
         MainThreadExec.runOnMainThread(() -> {
-            if (!SDLVideo.SDL_ShowWindow(sdlPtr)) {
-                Offscreen.LOG.warn("[Offscreen] SDL_ShowWindow failed: {}", sdlError());
-            }
+            logFailure("SDL_ShowWindow", SDLVideo.SDL_ShowWindow(sdlPtr));
+            refreshWindowState();
             focusState = (SDLVideo.SDL_GetWindowFlags(sdlPtr) & SDLVideo.SDL_WINDOW_INPUT_FOCUS) != 0L;
         });
+        pixelWidth = windowState.pixelWidth();
+        pixelHeight = windowState.pixelHeight();
         restoreMcContext();
 
-        if (!MainThreadExec.runOnMainThread(() -> SDLKeyboard.SDL_StartTextInput(sdlPtr))) {
-            Offscreen.LOG.warn("[Offscreen] SDL_StartTextInput failed: {}", sdlError());
-        }
+        MainThreadExec.runOnMainThread(() -> logFailure("SDL_StartTextInput", SDLKeyboard.SDL_StartTextInput(sdlPtr)));
+    }
 
+    /** Call on the thread of the SDL call. SDL has a separate error for each thread. */
+    private boolean logFailure(final String sdlFunction, final boolean succeeded) {
+        if (!succeeded) Offscreen.LOG.error("[Offscreen] {} failed: {}", sdlFunction, sdlError());
+        return succeeded;
+    }
+
+    /** Call on SDL's main thread. */
+    public void refreshWindowState() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            final IntBuffer width = stack.mallocInt(1);
+            final IntBuffer height = stack.mallocInt(1);
+            if (!SDLVideo.SDL_GetWindowSizeInPixels(sdlPtr, width, height)) return;
+
+            final boolean isVisible = (SDLVideo.SDL_GetWindowFlags(sdlPtr) & INVISIBLE_FLAGS) == 0L;
+            final int display = SDLVideo.SDL_GetDisplayForWindow(sdlPtr);
+            final SDL_DisplayMode mode = display == 0 ? null : SDLVideo.SDL_GetCurrentDisplayMode(display);
+            final int refreshRate = mode == null ? 0 : (int) mode.refresh_rate();
+            windowState = new WindowState(width.get(0), height.get(0), isVisible, refreshRate);
+        }
     }
 
     public boolean isOpen() {
         return sdlPtr != 0L;
     }
 
-    public void destroy() {
-        if (sdlPtr == 0L) return;
-        MainThreadExec.runOnMainThread(() -> { SDLKeyboard.SDL_StopTextInput(sdlPtr); });
-        restoreMcContext();
-        renderer.awaitPresentation();
-        renderer.resetGLContext();
+    private void abandonCreation() {
+        final long window = sdlPtr;
         MainThreadExec.runOnMainThread(() -> {
-            sharedContext.destroy();
-            SDLVideo.SDL_DestroyWindow(sdlPtr);
+            presentPath.detach(window);
+            if (window != 0L) SDLVideo.SDL_DestroyWindow(window);
         });
-        sharedContext = null;
         sdlPtr = 0L;
         freeRing();
         restoreMcContext();
+    }
+
+    public void destroy() {
+        if (sdlPtr == 0L) return;
+        MainThreadExec.runOnMainThread(() -> {
+            SDLKeyboard.SDL_StopTextInput(sdlPtr);
+            SDLVideo.SDL_HideWindow(sdlPtr);
+        });
+        restoreMcContext();
+        presentPath.awaitPresentation();
+        renderer.resetGLContext();
         Driver.INSTANCE.removeWindow(this);
+        closedSdlPtr = sdlPtr;
+        sdlPtr = 0L;
         disposeStack();
+    }
+
+    public void onFrameSubmitted() {
+        if (isOpen()) presentPath.onFrameSubmitted();
+    }
+
+    /** Call at the end of a frame. */
+    public void releaseClosedWindow() {
+        // detach() on Metal reads SDL's submitted command buffers without a lock. An upload that Angelica submits from
+        // another thread during a frame can race with the read. Before a frame ends, Angelica submits the uploads of
+        // the render thread
+        MainThreadExec.runOnMainThread(() -> {
+            presentPath.detach(closedSdlPtr);
+            SDLVideo.SDL_DestroyWindow(closedSdlPtr);
+        });
+        closedSdlPtr = 0L;
+        restoreMcContext();
+        freeRing();
+    }
+
+    public void awaitPresentation() {
+        if (isOpen()) presentPath.awaitPresentation();
     }
 
     public static String sdlError() {
@@ -172,7 +215,7 @@ public final class Window {
     }
 
     @SneakyThrows
-    static void restoreMcContext() {
+    private static void restoreMcContext() {
         Display.getDrawable()
             .makeCurrent();
     }
@@ -194,20 +237,28 @@ public final class Window {
     }
 
     public void tryRenderFrame() {
-        if (!isOpen()) return;
-        renderer.setFocused(focusState);
+        final WindowState state = windowState;
+        if (!isOpen() || !state.isVisible()) return;
+
+        int targetFps = focusState ? OffscreenConfig.focusedFps : OffscreenConfig.unfocusedFps;
+        // presenting at the full refresh rate fills the swapchain, and the next acquire then blocks SDL's main thread
+        if (presentPath.isVsynced() && state.refreshRate() > 1)
+            targetFps = Math.min(targetFps, state.refreshRate() - 1);
+        renderer.setTargetFps(targetFps);
         if (!renderer.isTimeToRender()) return;
 
         try {
-            renderFrame();
+            renderFrame(state);
         } finally {
             restoreMcContext();
         }
     }
 
-    private void renderFrame() {
-        renderer.awaitPresentation();
-        probeDrawableSize();
+    private void renderFrame(final WindowState state) {
+        if (!presentPath.beforeRender()) return;
+        renderer.scheduleNextFrame();
+        pixelWidth = state.pixelWidth();
+        pixelHeight = state.pixelHeight();
 
         final Minecraft mc = Minecraft.getMinecraft();
 
@@ -218,20 +269,7 @@ public final class Window {
         if (!renderer.ensureCorrectSize(pixelWidth, pixelHeight)) return;
         if (screenStack.isEmpty()) return;
 
-        input.record(this::drainEvents);
-
-        if (closeRequested) {
-            closeRequested = false;
-            close();
-            return;
-        }
-
-        // the move key: the top screen moves to the main window before it sees this frame
-        if (moveRequested) {
-            moveRequested = false;
-            Driver.INSTANCE.mainWindow.moveFromWindow(this);
-            return;
-        }
+        if (!pollInput()) return;
 
         renderer.beginFrame(pixelWidth, pixelHeight, guiWidth, guiHeight);
         try {
@@ -248,8 +286,25 @@ public final class Window {
             renderer.endFrame(mc);
         }
 
-        renderer.present(sdlPtr, sharedContext, pixelWidth, pixelHeight);
+        presentPath.present(sdlPtr, renderer, pixelWidth, pixelHeight);
         destroyIfEmpty();
+    }
+
+    /** Returns false after a close request, or after a request to move the top screen to the main window. */
+    private boolean pollInput() {
+        input.record(this::drainEvents);
+
+        if (closeRequested) {
+            closeRequested = false;
+            close();
+            return false;
+        }
+        if (moveRequested) {
+            moveRequested = false;
+            Driver.INSTANCE.mainWindow.moveFromWindow(this);
+            return false;
+        }
+        return true;
     }
 
     /** The close button: every screen closes top-down as if the player closed it, then the window goes. */
@@ -403,22 +458,6 @@ public final class Window {
         }
     }
 
-    private final IntBuffer wPtr = ByteBuffer.allocateDirect(4)
-        .order(ByteOrder.nativeOrder())
-        .asIntBuffer();
-    private final IntBuffer hPtr = ByteBuffer.allocateDirect(4)
-        .order(ByteOrder.nativeOrder())
-        .asIntBuffer();
-
-    private void probeDrawableSize() {
-        if (!MainThreadExec.runOnMainThread(() -> SDLVideo.SDL_GetWindowSizeInPixels(sdlPtr, wPtr, hPtr))) {
-            return;
-        }
-        pixelWidth = wPtr.get(0);
-        pixelHeight = hPtr.get(0);
-        restoreMcContext();
-    }
-
     public void setUI(HostUI ui) {
         if (ui.getGuiScreen() instanceof GuiInventory) {
             Offscreen.LOG.error("[Offscreen] Inventories are not supported in a separate window");
@@ -457,7 +496,6 @@ public final class Window {
 
     public void resize(int width, int height) {
         MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_SetWindowSize(sdlPtr, width, height); });
-        probeDrawableSize();
         if (!screenStack.isEmpty()) {
             screenStack.top()
                 .requestResize();
@@ -491,7 +529,7 @@ public final class Window {
     public void update() {
         if (!isOpen() || screenStack.isEmpty()) return;
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
-        input.record(this::drainEvents);
+        if (!pollInput()) return;
         screenStack.runScoped(pixelWidth, pixelHeight, s -> {
             input.deliverListenerEvents();
             s.handleInput();
@@ -507,4 +545,7 @@ public final class Window {
                 .dispose();
         }
     }
+
+    /** @param refreshRate in Hz, or 0 when SDL doesn't have the rate of the window's display */
+    private record WindowState(int pixelWidth, int pixelHeight, boolean isVisible, int refreshRate) {}
 }

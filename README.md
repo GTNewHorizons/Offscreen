@@ -6,7 +6,7 @@ Minecraft 1.7.10 client-only mod. Open any GUI screens in their own OS windows.
 
 - lwjgl3ify
 - GTNHLib
-- Angelica
+- Angelica 2.2.27 or newer
 
 ## Supports
 
