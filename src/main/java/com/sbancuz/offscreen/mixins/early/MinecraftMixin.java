@@ -13,7 +13,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.sbancuz.offscreen.core.Driver;
 
 /** Routes the main window's input, and the end of each frame, to {@link Driver}. */
-@Mixin(Minecraft.class)
+// Angelica destroys the GPU device at the head of shutdownMinecraftApplet() too. offscreen$onShutdown() has to run
+// first, and handlers of lower-priority mixins are injected first
+@Mixin(value = Minecraft.class, priority = 900)
 public abstract class MinecraftMixin {
 
     @WrapOperation(

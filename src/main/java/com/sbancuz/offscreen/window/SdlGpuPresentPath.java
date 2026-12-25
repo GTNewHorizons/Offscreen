@@ -27,6 +27,7 @@ import com.sbancuz.offscreen.Offscreen;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.versioning.ArtifactVersion;
 import cpw.mods.fml.common.versioning.DefaultArtifactVersion;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 
@@ -40,12 +41,17 @@ public final class SdlGpuPresentPath implements PresentPath {
     private long device;
     private ResourceManager resources;
     private boolean fenceQueryInverted;
+    private boolean isMetal;
+    private boolean isPresentModeChosen;
     private boolean isVsynced;
     private volatile boolean claimed;
 
     private final Semaphore inFlight = new Semaphore(1);
     private volatile boolean dropped;
     private volatile boolean warned;
+
+    // SDL's main thread only.
+    private final LongArrayFIFOQueue presentFences = new LongArrayFIFOQueue();
 
     // Render thread only.
     private boolean staged;
@@ -69,6 +75,7 @@ public final class SdlGpuPresentPath implements PresentPath {
             return false;
         }
         fenceQueryInverted = gpu.isFenceQueryInverted();
+        isMetal = "metal".equals(SDLGPU.SDL_GetGPUDeviceDriver(device));
         return true;
     }
 
@@ -101,7 +108,6 @@ public final class SdlGpuPresentPath implements PresentPath {
         final Callable<String> claim = () -> {
             if (!SDLGPU.SDL_ClaimWindowForGPUDevice(device, window)) return SDLError.SDL_GetError();
             claimed = true;
-            choosePresentMode(window);
             return null;
         };
         final String error = MainThreadExec.runOnMainThread(claim);
@@ -159,6 +165,12 @@ public final class SdlGpuPresentPath implements PresentPath {
         staged = false;
         if (!claimed) return;
 
+        if (!isPresentModeChosen) {
+            // a submit of Angelica's transfer thread during a frame can race with the change of the mode on Metal
+            MainThreadExec.runOnMainThread(() -> choosePresentMode(stagedWindow));
+            isPresentModeChosen = true;
+        }
+
         // Not cached: Angelica may recreate the texture behind the same GL id.
         final long texture = resources.getTextureHandle(stagedTexture);
         if (texture == 0L) return;
@@ -189,6 +201,15 @@ public final class SdlGpuPresentPath implements PresentPath {
         if (!claimed || SDLGPUGate.device()
             .getDevice() != device) return;
 
+        // Metal before SDL 3.4.18 clears a fence that the render thread may be reading in a submit. The clear is safe
+        // after clearFinishedSubmits() takes the command buffer of the fence off SDL's submitted list
+        final boolean isFenceReleaseDue = presentFences.size() >= Device.framesInFlight();
+        if (isFenceReleaseDue && !(SDLGPU.SDL_WaitForGPUSwapchain(device, window) && clearFinishedSubmits())) {
+            warnOnce("waiting for the swapchain failed: {}", SDLError.SDL_GetError());
+            dropped = true;
+            return;
+        }
+
         final long commandBuffer = SDLGPU.SDL_AcquireGPUCommandBuffer(device);
         if (commandBuffer == 0L) {
             warnOnce("SDL_AcquireGPUCommandBuffer failed: {}", SDLError.SDL_GetError());
@@ -202,6 +223,7 @@ public final class SdlGpuPresentPath implements PresentPath {
             final boolean ok = fenceQueryInverted
                 ? SDLGPU.SDL_WaitAndAcquireGPUSwapchainTexture(commandBuffer, window, swapchain, width, height)
                 : SDLGPU.SDL_AcquireGPUSwapchainTexture(commandBuffer, window, swapchain, width, height);
+            if (isFenceReleaseDue) SDLGPU.SDL_ReleaseGPUFence(device, presentFences.dequeueLong());
             final long target = swapchain.get(0);
             if (!ok || target == 0L) {
                 if (!ok) warnOnce("SDL_AcquireGPUSwapchainTexture failed: {}", SDLError.SDL_GetError());
@@ -228,7 +250,20 @@ public final class SdlGpuPresentPath implements PresentPath {
         }
 
         // onFrameSubmitted() would catch the crash of Device.reportGpuFailure(). Only the first call for a loss throws
-        if (!Submits.submit(commandBuffer)) warnOnce("SDL_SubmitGPUCommandBuffer failed: {}", SDLError.SDL_GetError());
+        if (!submit(commandBuffer)) warnOnce("submitting the blit failed: {}", SDLError.SDL_GetError());
+    }
+
+    private boolean clearFinishedSubmits() {
+        final long commandBuffer = SDLGPU.SDL_AcquireGPUCommandBuffer(device);
+        return commandBuffer != 0L && Submits.submit(commandBuffer);
+    }
+
+    private boolean submit(final long commandBuffer) {
+        if (!isMetal) return Submits.submit(commandBuffer);
+        final long fence = Submits.submitAndAcquireFence(commandBuffer);
+        if (fence == 0L) return false;
+        presentFences.enqueue(fence);
+        return true;
     }
 
     private void warnOnce(final String message, final String error) {
@@ -254,5 +289,6 @@ public final class SdlGpuPresentPath implements PresentPath {
         if (SDLGPUGate.device()
             .getDevice() != device) return;
         SDLGPU.SDL_ReleaseWindowFromGPUDevice(device, window);
+        while (!presentFences.isEmpty()) SDLGPU.SDL_ReleaseGPUFence(device, presentFences.dequeueLong());
     }
 }

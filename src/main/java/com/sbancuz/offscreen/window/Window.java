@@ -55,6 +55,7 @@ public final class Window {
     @Getter
     private volatile int id;
     private long sdlPtr;
+    private long closedSdlPtr;
     private final PresentPath presentPath = PresentPath.create();
 
     @Getter
@@ -174,23 +175,35 @@ public final class Window {
 
     public void destroy() {
         if (sdlPtr == 0L) return;
-        MainThreadExec.runOnMainThread(() -> { SDLKeyboard.SDL_StopTextInput(sdlPtr); });
+        MainThreadExec.runOnMainThread(() -> {
+            SDLKeyboard.SDL_StopTextInput(sdlPtr);
+            SDLVideo.SDL_HideWindow(sdlPtr);
+        });
         restoreMcContext();
         presentPath.awaitPresentation();
         renderer.resetGLContext();
-        MainThreadExec.runOnMainThread(() -> {
-            presentPath.detach(sdlPtr);
-            SDLVideo.SDL_DestroyWindow(sdlPtr);
-        });
-        sdlPtr = 0L;
-        freeRing();
-        restoreMcContext();
         Driver.INSTANCE.removeWindow(this);
+        closedSdlPtr = sdlPtr;
+        sdlPtr = 0L;
         disposeStack();
     }
 
     public void onFrameSubmitted() {
         if (isOpen()) presentPath.onFrameSubmitted();
+    }
+
+    /** Call at the end of a frame. */
+    public void releaseClosedWindow() {
+        // detach() on Metal reads SDL's submitted command buffers without a lock. An upload that Angelica submits from
+        // another thread during a frame can race with the read. Before a frame ends, Angelica submits the uploads of
+        // the render thread
+        MainThreadExec.runOnMainThread(() -> {
+            presentPath.detach(closedSdlPtr);
+            SDLVideo.SDL_DestroyWindow(closedSdlPtr);
+        });
+        closedSdlPtr = 0L;
+        restoreMcContext();
+        freeRing();
     }
 
     public void awaitPresentation() {
@@ -228,7 +241,9 @@ public final class Window {
         if (!isOpen() || !state.isVisible()) return;
 
         int targetFps = focusState ? OffscreenConfig.focusedFps : OffscreenConfig.unfocusedFps;
-        if (presentPath.isVsynced() && state.refreshRate() > 0) targetFps = Math.min(targetFps, state.refreshRate());
+        // presenting at the full refresh rate fills the swapchain, and the next acquire then blocks SDL's main thread
+        if (presentPath.isVsynced() && state.refreshRate() > 1)
+            targetFps = Math.min(targetFps, state.refreshRate() - 1);
         renderer.setTargetFps(targetFps);
         if (!renderer.isTimeToRender()) return;
 
@@ -241,6 +256,7 @@ public final class Window {
 
     private void renderFrame(final WindowState state) {
         if (!presentPath.beforeRender()) return;
+        renderer.scheduleNextFrame();
         pixelWidth = state.pixelWidth();
         pixelHeight = state.pixelHeight();
 

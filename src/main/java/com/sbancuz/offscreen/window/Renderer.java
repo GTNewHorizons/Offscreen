@@ -1,6 +1,7 @@
 package com.sbancuz.offscreen.window;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
@@ -11,6 +12,8 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL30;
 
+import com.gtnewhorizons.angelica.glsm.GLStateManager;
+import com.gtnewhorizons.angelica.glsm.states.ColorMask;
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.config.OffscreenConfig;
 
@@ -20,8 +23,8 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 public final class Renderer {
 
     private int targetFps = OffscreenConfig.focusedFps;
-    private int step = 1000 / targetFps;
-    private long nextFrameMs = 0;
+    private long frameNanos = TimeUnit.SECONDS.toNanos(1) / targetFps;
+    private long nextFrameNanos = System.nanoTime();
 
     private final int colorInternalFormat;
 
@@ -34,6 +37,8 @@ public final class Renderer {
     private int bufferHeight = -1;
 
     private int savedFbo;
+    private final float[] savedClearColor = new float[4];
+    private final ColorMask savedColorMask = new ColorMask();
 
     private float clearR = 0.08f;
     private float clearG = 0.09f;
@@ -47,17 +52,20 @@ public final class Renderer {
     }
 
     public boolean isTimeToRender() {
-        final long now = System.currentTimeMillis();
-        if (now < nextFrameMs) return false;
-        nextFrameMs = now + step;
-        return true;
+        return System.nanoTime() - nextFrameNanos >= 0;
+    }
+
+    public void scheduleNextFrame() {
+        final long now = System.nanoTime();
+        // `now + frameNanos` would drop about every second frame when the main window runs at the target rate
+        nextFrameNanos = now - nextFrameNanos > frameNanos ? now : nextFrameNanos + frameNanos;
     }
 
     public void setTargetFps(final int fps) {
         if (targetFps == fps) return;
         targetFps = fps;
-        step = 1000 / fps;
-        nextFrameMs = 0;
+        frameNanos = TimeUnit.SECONDS.toNanos(1) / fps;
+        nextFrameNanos = System.nanoTime();
     }
 
     public void setClearColor(final float r, final float g, final float b, final float a) {
@@ -82,8 +90,9 @@ public final class Renderer {
 
     public void beginFrame(final int width, final int height, final int guiWidth, final int guiHeight) {
         savedFbo = GL11.glGetInteger(EXTFramebufferObject.GL_FRAMEBUFFER_BINDING_EXT);
-        // Not glGetBooleanv(GL_COLOR_WRITEMASK): Angelica doesn't redirect it, so it crashes on SDL GPU.
-        GL11.glPushAttrib(GL11.GL_COLOR_BUFFER_BIT);
+        GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, savedClearColor);
+        // Angelica before 2.2.60 doesn't redirect GL11.glGetBooleanv(), and the raw call crashes on SDL GPU
+        savedColorMask.set(GLStateManager.ctx().colorMask);
         try {
             setUpTarget(width, height, guiWidth, guiHeight);
         } catch (final RuntimeException | Error e) {
@@ -125,9 +134,9 @@ public final class Renderer {
     }
 
     private void restoreMcState() {
-        // Rebind first: the popped draw buffer applies to the bound framebuffer.
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, savedFbo);
-        GL11.glPopAttrib();
+        GL11.glColorMask(savedColorMask.red, savedColorMask.green, savedColorMask.blue, savedColorMask.alpha);
+        GL11.glClearColor(savedClearColor[0], savedClearColor[1], savedClearColor[2], savedClearColor[3]);
     }
 
     public boolean hasTarget() {
