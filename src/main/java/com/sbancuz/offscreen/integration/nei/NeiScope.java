@@ -262,10 +262,8 @@ public final class NeiScope implements Scope {
         private Widget inputFocused;
         private Set<Widget> drawWidgets;
         private Set<Widget> controlWidgets;
-        // per-view NEI statics beyond the layout widgets
         private FastTransferManager fastTransferManager;
         private IRecipeOverlayRenderer overlayRenderer;
-        /** GUIs registered as NEI GUI handlers by the view, cleared on close. */
         private List<INEIGuiHandler> guiHandlers = new ArrayList<>();
 
         private void captureViewState() {
@@ -289,7 +287,6 @@ public final class NeiScope implements Scope {
             NEIController.fastTransferManager = fastTransferManager;
             LayoutManager.overlayRenderer = overlayRenderer;
 
-            // swap only the container handlers (see captureViewState)
             GuiInfo.writeLock.lock();
             try {
                 GuiInfo.guiHandlers.removeIf(h -> h instanceof GuiContainer);

@@ -19,7 +19,6 @@ public interface Scope {
 
     void restore();
 
-    /** Runs {@code body} inside the scope. */
     default void run(final Runnable body) {
         enter();
         try {

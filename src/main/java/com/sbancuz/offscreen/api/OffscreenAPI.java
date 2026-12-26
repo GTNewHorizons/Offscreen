@@ -44,12 +44,10 @@ public final class OffscreenAPI {
         ServerContainerMultiplexer.INSTANCE.openInWindow(() -> new Window(title), trigger);
     }
 
-    /** Same, into an existing window: the arrival is pushed on top of what it shows. */
     public static void open(final Window window, final Runnable trigger) {
         ServerContainerMultiplexer.INSTANCE.openInWindow(() -> window, trigger);
     }
 
-    /** Closes every screen of the window as if the player closed it, then the window. */
     public static void close(@Nullable Window window) {
         if (window == null) return;
         window.close();

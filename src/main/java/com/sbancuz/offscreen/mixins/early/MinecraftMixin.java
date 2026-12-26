@@ -14,7 +14,6 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
-/** Routes screen changes, the main window's input and updates, and right clicks through the multiplexer. */
 @Mixin(Minecraft.class)
 public abstract class MinecraftMixin {
 

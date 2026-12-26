@@ -16,14 +16,12 @@ import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
 import io.netty.util.concurrent.GenericFutureListener;
 
-/** Routes the client play connection's outbound and inbound packets through the multiplexer. */
 @Mixin(NetworkManager.class)
 public abstract class NetworkManagerMixin {
 
     @Shadow
     private INetHandler netHandler;
 
-    /** Follow-ups (a probe after a world interaction) leave right behind the packet. */
     @WrapMethod(method = "scheduleOutboundPacket")
     private void offscreen$routeOutbound(final Packet packet, final GenericFutureListener[] listeners,
         final Operation<Void> original) {
@@ -39,7 +37,6 @@ public abstract class NetworkManagerMixin {
             target = "Lnet/minecraft/network/Packet;processPacket(Lnet/minecraft/network/INetHandler;)V"))
     private void offscreen$routeInbound(final Packet packet, final INetHandler handler,
         final Operation<Void> original) {
-        // only the play connection: login and status packets pass
         if (handler instanceof NetHandlerPlayClient)
             ServerContainerMultiplexer.INSTANCE.onInboundPacket(packet, () -> original.call(packet, handler));
         else original.call(packet, handler);

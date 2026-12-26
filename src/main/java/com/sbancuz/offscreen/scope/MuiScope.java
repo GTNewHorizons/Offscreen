@@ -10,13 +10,8 @@ import com.sbancuz.offscreen.mixins.late.ClientScreenHandlerAccessor;
 import com.sbancuz.offscreen.mixins.late.OverlayStackAccessor;
 import com.sbancuz.offscreen.mixins.late.StencilAccessor;
 
-/**
- * ModularUI2 static state for one run of a hosted view: {@code ClientScreenHandler} statics, the global
- * {@code OverlayStack} (main-window overlays are not part of a hosted view) and the global {@code Stencil} stack.
- */
 public final class MuiScope implements Scope {
 
-    /** A live list of ModularUI2, and the contents to put back after the run. */
     private record SavedList<T> (List<T> live, List<T> contents) {
 
         private SavedList(final List<T> live) {
@@ -51,7 +46,6 @@ public final class MuiScope implements Scope {
             new SavedList<>(StencilAccessor.offscreen$getStencils()),
             new SavedList<>(StencilAccessor.offscreen$getStencilShapes()));
 
-        // the hosted screen starts with no overlay and no stencil
         for (final SavedList<?> list : savedLists) list.live.clear();
         muiStack.add(screen.getScreenWrapper());
         ClientScreenHandlerAccessor.setCurrentScreenMui(screen);

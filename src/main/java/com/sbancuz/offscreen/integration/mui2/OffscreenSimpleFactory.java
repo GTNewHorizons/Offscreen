@@ -27,17 +27,12 @@ public class OffscreenSimpleFactory extends SimpleGuiFactory {
         super(name, holder(modId, builder));
     }
 
-    /**
-     * Opens this GUI in a new offscreen window: the client open
-     * request is sent, and the window is created when the server's open arrives.
-     */
     public void openOffscreen() {
         final Minecraft mc = Minecraft.getMinecraft();
         if (mc.theWorld == null || mc.thePlayer == null) return;
         OffscreenAPI.open(getFactoryName(), this::openClient);
     }
 
-    /** Closes the window of this factory, or opens it. */
     public void toggleOffscreen() {
         final Window existing = OffscreenAPI.findByTitle(getFactoryName());
         if (existing != null) {

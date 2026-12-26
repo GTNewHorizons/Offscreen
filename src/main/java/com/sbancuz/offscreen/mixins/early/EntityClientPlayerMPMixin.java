@@ -9,7 +9,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
-/** Routes {@code closeScreen} and the horse inventory request through the multiplexer. */
 @Mixin(EntityClientPlayerMP.class)
 public abstract class EntityClientPlayerMPMixin {
 

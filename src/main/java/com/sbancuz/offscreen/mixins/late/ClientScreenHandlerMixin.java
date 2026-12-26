@@ -19,7 +19,6 @@ public abstract class ClientScreenHandlerMixin {
         remap = false)
     private static void offscreen$containCloseAll(final ModularNetwork.Client client) {
         final Minecraft mc = Minecraft.getMinecraft();
-        // in a world, the multiplexer closes a session together with the session's container
         if (mc.thePlayer == null || mc.theWorld == null) client.closeAll();
     }
 }

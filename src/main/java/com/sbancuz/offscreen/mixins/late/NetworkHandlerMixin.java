@@ -8,7 +8,6 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.sbancuz.offscreen.integration.mui2.Mui2Adapter;
 
-/** Exposes the ModularUI2 packet object to the outbound payload classification. */
 @Mixin(value = NetworkHandler.class, remap = false)
 public abstract class NetworkHandlerMixin {
 
