@@ -1,11 +1,14 @@
 package com.sbancuz.offscreen.window.input;
 
+import java.nio.ByteBuffer;
 import java.util.Map;
 
 import org.lwjgl.sdl.SDLEvents;
+import org.lwjgl.sdl.SDLKeyboard;
 import org.lwjgl.sdl.SDL_CommonEvent;
 import org.lwjgl.sdl.SDL_EventFilter;
 import org.lwjgl.sdl.SDL_WindowEvent;
+import org.lwjglx.input.Keyboard;
 
 import com.sbancuz.offscreen.window.Window;
 
@@ -15,11 +18,22 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 public final class InputRouter {
 
     private final Map<Integer, Window> windows;
+    private boolean isHostedWindowFocused;
 
     public InputRouter(final Map<Integer, Window> windows) {
         this.windows = windows;
         final SDL_EventFilter filter = SDL_EventFilter.create(this::onSdlEvent);
         SDLEvents.SDL_SetEventFilter(filter, 0L);
+    }
+
+    /** {@link Keyboard#isKeyDown} is false in the main window while the player types in a hosted window. */
+    public void updateMainKeyStates() {
+        boolean isFocused = false;
+        for (final Window w : windows.values()) isFocused |= w.isFocused();
+        if (isFocused == isHostedWindowFocused) return;
+        isHostedWindowFocused = isFocused;
+        final ByteBuffer sdlStates = SDLKeyboard.SDL_GetKeyboardState();
+        Keyboard.sdlKeyPressedArray = isFocused ? ByteBuffer.allocateDirect(sdlStates.capacity()) : sdlStates;
     }
 
     private boolean onSdlEvent(final long userdata, final long eventPtr) {

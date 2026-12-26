@@ -29,6 +29,7 @@ import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
 
 /**
  * The main window's screen slot: moving its screen to a new hosted window with the move key, and a hosted
@@ -145,6 +146,7 @@ public final class MainWindow implements ScreenView {
             .detachFromMainWindow(g);
 
         mc.currentScreen = null;
+        TextFieldHandler.resetTextInput();
         syncOpenContainer();
         for (final GuiScreen g : moving) w.stack()
             .pushScreen(g);

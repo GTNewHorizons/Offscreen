@@ -27,6 +27,8 @@ import com.sbancuz.offscreen.scope.container.ServerProbes;
 import com.sbancuz.offscreen.scope.container.routing.ViewScope;
 import com.sbancuz.offscreen.window.input.HostedInput;
 
+import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
+
 /**
  * The screens of one hosted window, bottom to top: a screen its GUI opens is pushed over it, and closing it shows
  * the one below again. Every change to the stack is made here, and so is every run of an entry's code.
@@ -43,6 +45,7 @@ public final class HostedStack {
 
     /** The last entry was removed: the window has nothing left to show. */
     private boolean emptied;
+    private @Nullable GuiScreen lastRunScreen;
 
     /** {@code input} is the window's lwjgl input, live while any of its screens runs. */
     public HostedStack(final Window window, final HostedInput input) {
@@ -111,7 +114,12 @@ public final class HostedStack {
         final ViewScope view = new ViewScope(multiplexer, entry, applyRequests);
         try {
             ScopePipeline.of(view, entry.screenScope(), input, nei, entry.scope())
-                .run(() -> action.accept(entry));
+                .run(() -> {
+                    // lwjgl3ify does the same at a screen change of the main window
+                    if (lastRunScreen != entry.screen()) TextFieldHandler.resetTextInput();
+                    lastRunScreen = entry.screen();
+                    action.accept(entry);
+                });
         } catch (final Throwable t) {
             Offscreen.LOG.error("[Offscreen] scoped action failed", t);
         }

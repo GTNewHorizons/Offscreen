@@ -34,8 +34,10 @@ public class Driver {
 
     @SubscribeEvent
     public void onClientTick(final TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
-        // a disconnect drops every container and view without packets
+        if (event.phase == TickEvent.Phase.START) {
+            router.updateMainKeyStates();
+            return;
+        }
         ServerContainerMultiplexer.INSTANCE.tick();
         if (Minecraft.getMinecraft().theWorld == null) {
             closeAll();

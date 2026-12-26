@@ -1,5 +1,6 @@
 package com.sbancuz.offscreen.window.input;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -7,82 +8,112 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.function.LongSupplier;
 
+import javax.annotation.Nullable;
+
+import org.lwjgl.sdl.SDLKeyboard;
+import org.lwjgl.sdl.SDLKeycode;
+import org.lwjgl.sdl.SDLScancode;
+import org.lwjgl.sdl.SDL_KeyboardEvent;
+import org.lwjgl.sdl.SDL_MouseWheelEvent;
+import org.lwjglx.input.KeyCodes;
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
+import org.lwjglx.opengl.Display;
 
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.scope.Scope;
 
+import lombok.SneakyThrows;
 import me.eigenraven.lwjgl3ify.api.InputEvents;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
+import me.eigenraven.lwjgl3ify.core.Config;
 
 /**
- * A hosted window's lwjgl input: its own {@link Mouse} event queue, pointer and held buttons, and its own
- * {@link Keyboard} event queue. The window records its SDL events here the way lwjgl3ify records the main window's;
- * inside the scope these are the live lwjgl state, so a hosted screen's own {@code handleInput()} (and the hooks
- * MUI2 and NEI patch into it), and anything polling {@code Mouse}/{@code Keyboard} while drawing, sees this window
- * exactly as a main-window screen sees the main window.
+ * {@link Mouse}, {@link Keyboard}, and {@link TextFieldHandler} have the state of the hosted window inside the scope,
+ * so the {@code handleInput()} of a hosted screen and the hooks of MUI2 and NEI work without changes.
  * <p>
- * lwjgl3ify keeps the mouse in private statics of a class no transformer may touch, so they are swapped through
- * reflection, resolved and checked once.
+ * Transformers can't change the lwjgl classes of lwjgl3ify, so the scope swaps the private static fields by reflection.
  */
 @Lwjgl3Aware
 public final class HostedInput implements Scope {
 
-    /** The mouse statics that make up one window's input; the pointer comes first. */
-    private static final String[] MOUSE_FIELD_NAMES = { "x", "y", "latestX", "latestY", "lastEventX", "lastEventY",
-        "queue", "buttonEvents", "buttonEventStates", "xEvents", "yEvents", "wheelEvents", "lastxEvents", "lastyEvents",
-        "nanoTimeEvents", "dx", "dy", "dxAccum", "dyAccum", "dxFloat", "dyFloat", "dwheel", "fractionalWheelPosition",
-        "sdlMouseButtonFlags" };
-    private static final int X = 0, Y = 1, NEW_X = 2, NEW_Y = 3;
+    private static final String[] MOUSE_FIELD_NAMES = { "x", "y", "latestX", "latestY", "dx", "dy", "dxAccum",
+        "dyAccum", "dxFloat", "dyFloat", "lastEventX", "lastEventY", "queue", "buttonEvents", "buttonEventStates",
+        "xEvents", "yEvents", "wheelEvents", "lastxEvents", "lastyEvents", "nanoTimeEvents", "dwheel",
+        "fractionalWheelPosition", "sdlMouseButtonFlags" };
+    /** Positions in {@link #MOUSE_FIELD_NAMES}. The field of the y axis comes after the field of the x axis. */
+    private static final int POSITION = 0, LATEST_POSITION = 2, MOVEMENT = 4, ROUNDING_REST = 6, EXACT_MOVEMENT = 8;
+    private static final int X_AXIS = 0, Y_AXIS = 1;
 
-    /** Null when lwjgl3ify's Mouse has another layout: hosted windows then get keyboard input only. */
-    private static final Field[] MOUSE_FIELDS = resolveMouseFields();
+    private static final @Nullable Field[] FIELDS = resolveFields();
+    private static final int TEXT_INPUT_DEPTH = MOUSE_FIELD_NAMES.length;
 
-    private final Object[] windowMouse;
-    private final Object[] mainMouse = new Object[MOUSE_FIELD_NAMES.length];
+    /** Null while the input of the main window is live. */
+    private static @Nullable HostedInput live;
+
+    /** Returns 0 when the window is closed. */
+    private final LongSupplier sdlWindow;
+    private final Object[] windowState = FIELDS == null ? null : emptyState();
+    private final Object[] outerState = new Object[windowState == null ? 0 : windowState.length];
     private final KeyEventQueue windowKeys = new KeyEventQueue();
-    private Queue<Keyboard.KeyEvent> mainKeys;
-    private ByteBuffer mainKeyStates;
+    private Queue<Keyboard.KeyEvent> outerKeys;
+    private ByteBuffer outerKeyStates;
+    private String windowText = "", outerText = "";
+    private boolean isMainTextInputActive;
+    private @Nullable HostedInput outer;
 
-    /** lwjgl3ify hands key and text events to its listeners when it records them; hosted ones wait for the scope. */
-    private final ArrayDeque<Object> listenerEvents = new ArrayDeque<>();
+    /** {@link InputEvents} calls {@code currentScreen}, so the events wait until the hosted screen is current. */
+    private final Queue<Runnable> listenerEvents = new ArrayDeque<>();
 
     private int heldButtons;
     private int depth;
 
-    public HostedInput() {
-        windowMouse = MOUSE_FIELDS == null ? null : emptyMouseState();
+    public HostedInput(final LongSupplier sdlWindow) {
+        this.sdlWindow = sdlWindow;
     }
 
-    /** The pointer moved to lwjgl pixel {@code x, y} of the window, y up. */
-    public void pointerMoved(final int x, final int y) {
-        if (MOUSE_FIELDS == null) return;
-        try {
-            MOUSE_FIELDS[X].setInt(null, x);
-            MOUSE_FIELDS[Y].setInt(null, y);
-            MOUSE_FIELDS[NEW_X].setInt(null, x);
-            MOUSE_FIELDS[NEW_Y].setInt(null, y);
-        } catch (final IllegalAccessException e) {
-            throw new IllegalStateException(e);
-        }
+    public static @Nullable HostedInput live() {
+        return live;
+    }
+
+    /**
+     * @param y      from the bottom of the window
+     * @param deltaY up is positive
+     */
+    public void pointerMoved(final int x, final int y, final float deltaX, final float deltaY) {
+        if (FIELDS == null) return;
+        moveAxis(X_AXIS, x, deltaX);
+        moveAxis(Y_AXIS, y, deltaY);
         Mouse.addButtonEvent(-1, false); // a move: no button, no wheel
     }
 
+    @SneakyThrows(IllegalAccessException.class)
+    private void moveAxis(final int axis, final int position, final float delta) {
+        FIELDS[POSITION + axis].setInt(null, position);
+        FIELDS[LATEST_POSITION + axis].setInt(null, position);
+
+        final float unrounded = FIELDS[ROUNDING_REST + axis].getFloat(null) + delta;
+        final int wholePixels = Math.round(unrounded);
+        FIELDS[ROUNDING_REST + axis].setFloat(null, unrounded - wholePixels);
+        FIELDS[MOVEMENT + axis].setInt(null, FIELDS[MOVEMENT + axis].getInt(null) + wholePixels);
+        FIELDS[EXACT_MOVEMENT + axis].setFloat(null, FIELDS[EXACT_MOVEMENT + axis].getFloat(null) + delta);
+    }
+
     public void buttonChanged(final int lwjglButton, final boolean down) {
-        if (MOUSE_FIELDS == null || lwjglButton < 0) return;
+        if (FIELDS == null || lwjglButton < 0) return;
         final int bit = 1 << (Mouse.lwjglToSdlMouseButton(lwjglButton) - 1);
         heldButtons = down ? heldButtons | bit : heldButtons & ~bit;
         Mouse.sdlMouseButtonFlags = heldButtons;
         Mouse.addButtonEvent(lwjglButton, down);
     }
 
-    /** Releases the pressed keys, and releases the pressed buttons at the position of the pointer. */
     public void releaseAll() {
-        windowKeys.copyStates(ByteBuffer.allocateDirect(mainKeyStates.capacity()));
-        if (MOUSE_FIELDS == null) return;
+        windowKeys.copyStates(ByteBuffer.allocateDirect(windowKeys.keyStates.capacity()));
+        if (FIELDS == null) return;
         int held = heldButtons;
         while (held != 0) {
             final int bit = Integer.lowestOneBit(held);
@@ -93,115 +124,178 @@ public final class HostedInput implements Scope {
         Mouse.sdlMouseButtonFlags = 0;
     }
 
-    /** Raw SDL wheel delta; lwjgl3ify applies the player's scroll settings. */
-    public void wheelScrolled(final float delta) {
-        if (MOUSE_FIELDS == null || delta == 0f) return;
-        Mouse.addWheelEvent(delta);
+    public void wheelScrolled(final SDL_MouseWheelEvent wheel) {
+        if (FIELDS == null) return;
+        final float sideways = Config.INPUT_INVERT_X_WHEEL ? -wheel.x() : wheel.x();
+        Mouse.addWheelEvent(wheel.y() == 0 ? sideways : wheel.y());
     }
 
-    /** A key event; repeats are dropped unless the screen enabled them, as in the main window. */
-    public void keyChanged(final InputEvents.KeyEvent listenerEvent, final Keyboard.KeyEvent event) {
-        listenerEvents.add(listenerEvent);
-        Keyboard.addRawKeyEvent(event);
+    public void keyChanged(final SDL_KeyboardEvent key) {
+        final int rawKeyCode = SDLKeyboard.SDL_GetKeyFromScancode(key.scancode(), key.mod(), false);
+        InputEvents.KeyAction action = InputEvents.KeyAction.RELEASED;
+        if (key.down()) action = key.repeat() ? InputEvents.KeyAction.REPEATED : InputEvents.KeyAction.PRESSED;
+
+        final InputEvents.KeyEvent listenerEvent = new InputEvents.KeyEvent(
+            KeyCodes.sdlKeycodeToLwjgl(key.key()),
+            KeyCodes.sdlScancodeToLwjgl(key.scancode()),
+            key.key(),
+            key.scancode(),
+            rawKeyCode,
+            action,
+            key.mod(),
+            SDLKeyboard.nSDL_GetKeyName(key.key()));
+        listenerEvents.add(() -> InputEvents.injectKeyEvent(listenerEvent));
+        final char character = characterOf(key, rawKeyCode);
+        Keyboard.addSdlKeyEvent(key.key(), key.scancode(), action, key.mod(), character, key.timestamp());
+    }
+
+    /** @param rawKeyCode the key code with the modifiers applied */
+    private char characterOf(final SDL_KeyboardEvent key, final int rawKeyCode) {
+        final int modifiers = key.mod();
+        final char typed = rawKeyCode < Character.MAX_VALUE ? (char) rawKeyCode : Character.MIN_VALUE;
+        final boolean isPrintable = rawKeyCode >= SDLKeycode.SDLK_SPACE && rawKeyCode <= SDLKeycode.SDLK_TILDE;
+        final boolean isLetterKey = key.scancode() >= SDLScancode.SDL_SCANCODE_A
+            && key.scancode() <= SDLScancode.SDL_SCANCODE_Z;
+        if (!isPrintable && !isLetterKey) return isKeypadDigit(rawKeyCode, modifiers)
+            ? Character.forDigit((rawKeyCode - SDLKeycode.SDLK_KP_1 + 1) % 10, 10)
+            : typed;
+
+        // on Windows, AltGr has the modifiers of Ctrl and Alt
+        boolean isText = (modifiers & SDLKeycode.SDL_KMOD_ALT) != 0 && Config.INPUT_CTRL_ALT_TEXT;
+        if ((modifiers & SDLKeycode.SDL_KMOD_RALT) != 0) isText = !Config.INPUT_ALTGR_ESCAPE_CODES;
+        final boolean isCtrlOnly = (modifiers & SDLKeycode.SDL_KMOD_CTRL) != 0
+            && (modifiers & SDLKeycode.SDL_KMOD_GUI) == 0;
+        if (isText || !isCtrlOnly) return typed;
+
+        // mods compare the character of Ctrl and a letter with the ASCII control code, such as 3 for Ctrl+C
+        final int lowercase = rawKeyCode | 0x20;
+        if (lowercase >= 'a' && lowercase <= 'z') return (char) (lowercase - 'a' + 1);
+        // a keyboard layout without Latin letters, such as a Russian layout
+        if (!isPrintable) return (char) (key.scancode() - SDLScancode.SDL_SCANCODE_A + 1);
+        // the code of a digit would be the code of a letter, such as Ctrl+V for 6
+        final boolean hasControlCode = isLetterKey
+            || (key.key() >= SDLKeycode.SDLK_AT && key.key() <= SDLKeycode.SDLK_TILDE);
+        return hasControlCode ? (char) (key.key() & 0x1f) : Character.MIN_VALUE;
+    }
+
+    /** While the text input is active, {@code SDL_EVENT_TEXT_INPUT} has the digit too. */
+    private boolean isKeypadDigit(final int rawKeyCode, final int modifiers) {
+        final int otherModifiers = SDLKeycode.SDL_KMOD_SHIFT | SDLKeycode.SDL_KMOD_CTRL
+            | SDLKeycode.SDL_KMOD_ALT
+            | SDLKeycode.SDL_KMOD_GUI;
+        return rawKeyCode >= SDLKeycode.SDLK_KP_1 && rawKeyCode <= SDLKeycode.SDLK_KP_0
+            && (modifiers & SDLKeycode.SDL_KMOD_NUM) != 0
+            && (modifiers & otherModifiers) == 0
+            && !SDLKeyboard.SDL_TextInputActive(sdlWindow.getAsLong());
     }
 
     public void copyKeyStates() {
-        windowKeys.copyStates(mainKeyStates);
+        windowKeys.copyStates(SDLKeyboard.SDL_GetKeyboardState());
     }
 
     public void textEntered(final String text) {
-        listenerEvents.add(new InputEvents.TextEvent(text));
+        final InputEvents.TextEvent listenerEvent = new InputEvents.TextEvent(text);
+        listenerEvents.add(() -> InputEvents.injectTextEvent(listenerEvent));
+        text.chars()
+            .forEachOrdered(c -> Keyboard.addCharEvent(Keyboard.KEY_NONE, c));
     }
 
-    /**
-     * Hands the recorded key and text events to lwjgl3ify's listeners, inside the scope so the hosted screen is
-     * {@code currentScreen}. Committed text a text field took then also arrives as key-less character events, as
-     * lwjgl3ify sends it in the main window; hosted windows always have SDL text input on, the main window only
-     * while a text field is focused, so text nobody took is not sent as characters.
-     */
     public void deliverListenerEvents() {
-        Object event;
-        while ((event = listenerEvents.poll()) != null) {
-            if (event instanceof InputEvents.KeyEvent key) {
-                InputEvents.injectKeyEvent(key);
-                continue;
-            }
-            final InputEvents.TextEvent text = (InputEvents.TextEvent) event;
-            final int buffered = TextFieldHandler.textBuffer.length();
-            InputEvents.injectTextEvent(text);
-            if (TextFieldHandler.textBuffer.length() == buffered) continue;
-            text.text.codePoints()
-                .forEachOrdered(c -> Keyboard.addCharEvent(Keyboard.KEY_NONE, c));
-        }
+        for (Runnable event = listenerEvents.poll(); event != null; event = listenerEvents.poll()) event.run();
     }
 
-    /** A gated screen takes no key or text: what was recorded for the listeners is dropped. */
     public void discardListenerEvents() {
         listenerEvents.clear();
     }
 
-    /** Inside the scope lwjgl3ify's own methods record into this window's input, and screens read it. */
     @Override
     public void enter() {
         if (depth++ > 0) return;
-        mainKeys = Keyboard.eventQueue;
+        outer = live;
+        live = this;
+        isMainTextInputActive = SDLKeyboard.SDL_TextInputActive(Display.getWindow());
+
+        outerKeys = Keyboard.eventQueue;
         Keyboard.eventQueue = windowKeys;
-        mainKeyStates = Keyboard.sdlKeyPressedArray;
+        outerKeyStates = Keyboard.sdlKeyPressedArray;
         Keyboard.sdlKeyPressedArray = windowKeys.keyStates;
-        exchangeMouse(mainMouse, windowMouse);
+        outerText = replaceTypedText(windowText);
+        exchangeState(outerState, windowState);
     }
 
     @Override
     public void restore() {
         if (--depth > 0) return;
-        Keyboard.eventQueue = mainKeys;
-        mainKeys = null;
-        Keyboard.sdlKeyPressedArray = mainKeyStates;
-        exchangeMouse(windowMouse, mainMouse);
+        live = outer;
+        outer = null;
+
+        Keyboard.eventQueue = outerKeys;
+        outerKeys = null;
+        Keyboard.sdlKeyPressedArray = outerKeyStates;
+        windowText = replaceTypedText(outerText);
+        exchangeState(windowState, outerState);
+
+        // `TextFieldHandler` starts and stops the text input of the main window for the fields of each window
+        setTextInputActive(Display.getWindow(), isMainTextInputActive);
+        final long window = sdlWindow.getAsLong();
+        if (window != 0L && FIELDS != null) setTextInputActive(window, (int) windowState[TEXT_INPUT_DEPTH] > 0);
     }
 
-    /** Stores the live mouse statics into {@code into} and makes {@code from} live. */
-    private static void exchangeMouse(final Object[] into, final Object[] from) {
-        if (MOUSE_FIELDS == null) return;
-        try {
-            for (int i = 0; i < MOUSE_FIELDS.length; i++) {
-                into[i] = MOUSE_FIELDS[i].get(null);
-                MOUSE_FIELDS[i].set(null, from[i]);
-            }
-        } catch (final IllegalAccessException e) {
-            throw new IllegalStateException(e);
+    private void setTextInputActive(final long window, final boolean isActive) {
+        if (SDLKeyboard.SDL_TextInputActive(window) == isActive) return;
+        MainThreadExec.runOnMainThread(() -> {
+            if (isActive) SDLKeyboard.SDL_StartTextInput(window);
+            else SDLKeyboard.SDL_StopTextInput(window);
+        });
+    }
+
+    private String replaceTypedText(final String text) {
+        final String replaced = TextFieldHandler.textBuffer.toString();
+        TextFieldHandler.textBuffer.setLength(0);
+        TextFieldHandler.textBuffer.append(text);
+        return replaced;
+    }
+
+    @SneakyThrows(IllegalAccessException.class)
+    private static void exchangeState(final Object[] into, final Object[] from) {
+        if (FIELDS == null) return;
+        for (int i = 0; i < FIELDS.length; i++) {
+            into[i] = FIELDS[i].get(null);
+            FIELDS[i].set(null, from[i]);
         }
     }
 
-    private static Field[] resolveMouseFields() {
+    private static @Nullable Field[] resolveFields() {
         try {
-            final Field[] fields = new Field[MOUSE_FIELD_NAMES.length];
-            for (int i = 0; i < fields.length; i++) {
+            final Field[] fields = new Field[MOUSE_FIELD_NAMES.length + 3];
+            for (int i = 0; i < MOUSE_FIELD_NAMES.length; i++) {
                 fields[i] = Mouse.class.getDeclaredField(MOUSE_FIELD_NAMES[i]);
-                fields[i].setAccessible(true);
             }
+            fields[MOUSE_FIELD_NAMES.length] = TextFieldHandler.class.getDeclaredField("textInputDepth");
+            fields[MOUSE_FIELD_NAMES.length + 1] = TextFieldHandler.class.getDeclaredField("focusedTextInput");
+            fields[MOUSE_FIELD_NAMES.length + 2] = Keyboard.class.getDeclaredField("doRepeatEvents");
+            for (final Field field : fields) field.setAccessible(true);
             return fields;
         } catch (final ReflectiveOperationException | RuntimeException e) {
-            Offscreen.LOG.error("[Offscreen] unexpected lwjgl3ify Mouse layout; hosted windows get no mouse input", e);
+            Offscreen.LOG
+                .error("[Offscreen] unknown lwjgl3ify version, so hosted windows get no mouse or text input", e);
             return null;
         }
     }
 
-    /** Empty arrays and an empty queue of the live ones' sizes, zero elsewhere. */
-    private static Object[] emptyMouseState() {
-        final Object[] state = new Object[MOUSE_FIELDS.length];
-        try {
-            for (int i = 0; i < state.length; i++) {
-                final Class<?> type = MOUSE_FIELDS[i].getType();
-                final Object live = MOUSE_FIELDS[i].get(null);
-                if (type.isArray()) state[i] = Array.newInstance(type.getComponentType(), Array.getLength(live));
-                else if (type == int.class) state[i] = 0;
-                else if (type == float.class) state[i] = 0f;
-                else if (type == double.class) state[i] = 0d;
-                else state[i] = emptyQueueLike(live);
-            }
-        } catch (final ReflectiveOperationException e) {
-            throw new IllegalStateException("lwjgl3ify Mouse state could not be copied", e);
+    @SneakyThrows(ReflectiveOperationException.class)
+    private static Object[] emptyState() {
+        final Object[] state = new Object[FIELDS.length];
+        for (int i = 0; i < state.length; i++) {
+            final Class<?> type = FIELDS[i].getType();
+            final Object live = FIELDS[i].get(null);
+            if (type.isArray()) state[i] = Array.newInstance(type.getComponentType(), Array.getLength(live));
+            else if (type == int.class) state[i] = 0;
+            else if (type == float.class) state[i] = 0f;
+            else if (type == double.class) state[i] = 0d;
+            else if (type == boolean.class) state[i] = false;
+            else if (type == WeakReference.class) state[i] = new WeakReference<>(null);
+            else state[i] = emptyQueueLike(live);
         }
         return state;
     }

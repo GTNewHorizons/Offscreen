@@ -9,18 +9,17 @@ import javax.annotation.Nullable;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.util.MathHelper;
 
 import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDLInit;
-import org.lwjgl.sdl.SDLKeyboard;
-import org.lwjgl.sdl.SDLKeycode;
 import org.lwjgl.sdl.SDLVideo;
 import org.lwjgl.sdl.SDL_CommonEvent;
 import org.lwjgl.sdl.SDL_Event;
+import org.lwjgl.sdl.SDL_MouseMotionEvent;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjglx.input.KeyCodes;
-import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
 import org.lwjglx.opengl.ContextGL;
 import org.lwjglx.opengl.Display;
@@ -36,7 +35,6 @@ import com.sbancuz.offscreen.window.input.HostedInput;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.SneakyThrows;
-import me.eigenraven.lwjgl3ify.api.InputEvents;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 
@@ -57,7 +55,7 @@ public final class Window {
 
     private final Renderer renderer = new Renderer();
     /** The lwjgl input the hosted screens read; SDL events are recorded into it as they are drained. */
-    private final HostedInput input = new HostedInput();
+    private final HostedInput input = new HostedInput(() -> sdlPtr);
     private final HostedStack screenStack = new HostedStack(this, input);
 
     @Getter
@@ -136,10 +134,6 @@ public final class Window {
         });
         restoreMcContext();
 
-        if (!MainThreadExec.runOnMainThread(() -> SDLKeyboard.SDL_StartTextInput(sdlPtr))) {
-            Offscreen.LOG.warn("[Offscreen] SDL_StartTextInput failed: {}", sdlError());
-        }
-
     }
 
     public boolean isOpen() {
@@ -149,7 +143,6 @@ public final class Window {
     public void destroy() {
         if (sdlPtr == 0L) return;
         focusState = false;
-        MainThreadExec.runOnMainThread(() -> { SDLKeyboard.SDL_StopTextInput(sdlPtr); });
         restoreMcContext();
         renderer.awaitPresentation();
         renderer.resetGLContext();
@@ -262,7 +255,6 @@ public final class Window {
         return true;
     }
 
-    /** Destroys the window after its last screen closed, unless the server may still open the next screen here. */
     private boolean destroyIfEmptied() {
         if (!screenStack.wasEmptied() || ServerContainerMultiplexer.INSTANCE.probes()
             .mayOpenIn(this)) return false;
@@ -276,11 +268,27 @@ public final class Window {
     }
 
     public void capture(final long eventPtr) {
+        mergeMoves(eventPtr);
         MemoryUtil.memCopy(eventPtr, ring.address(ringTail), SDL_Event.SIZEOF);
         ringTail = (ringTail + 1) % RING_CAPACITY;
         if (ringTail == ringHead) {
             ringHead = (ringHead + 1) % RING_CAPACITY;
         }
+    }
+
+    /** The moves of a fast mouse would fill the ring and drop clicks. */
+    private void mergeMoves(final long eventPtr) {
+        if (ringHead == ringTail) return;
+        final int previous = (ringTail + RING_CAPACITY - 1) % RING_CAPACITY;
+        final long previousPtr = ring.address(previous);
+        final int motion = SDLEvents.SDL_EVENT_MOUSE_MOTION;
+        if (SDL_CommonEvent.ntype(eventPtr) != motion || SDL_CommonEvent.ntype(previousPtr) != motion) return;
+
+        SDL_MouseMotionEvent
+            .nxrel(eventPtr, SDL_MouseMotionEvent.nxrel(eventPtr) + SDL_MouseMotionEvent.nxrel(previousPtr));
+        SDL_MouseMotionEvent
+            .nyrel(eventPtr, SDL_MouseMotionEvent.nyrel(eventPtr) + SDL_MouseMotionEvent.nyrel(previousPtr));
+        ringTail = previous;
     }
 
     private void freeRing() {
@@ -300,8 +308,9 @@ public final class Window {
                 case SDLEvents.SDL_EVENT_MOUSE_MOTION -> {
                     // lwjgl's pixel, y up; the GUI position follows from it as in GuiScreen.handleMouseInput
                     final var motion = event.motion();
-                    final int pixelX = (int) motion.x(), pixelY = pixelHeight - 1 - (int) motion.y();
-                    input.pointerMoved(pixelX, pixelY);
+                    final int pixelX = MathHelper.clamp_int((int) motion.x(), 0, pixelWidth - 1);
+                    final int pixelY = MathHelper.clamp_int(pixelHeight - 1 - (int) motion.y(), 0, pixelHeight - 1);
+                    input.pointerMoved(pixelX, pixelY, motion.xrel(), -motion.yrel());
                     mouseX = pixelX * guiWidth / pixelWidth;
                     mouseY = guiHeight - pixelY * guiHeight / pixelHeight - 1;
                 }
@@ -311,9 +320,7 @@ public final class Window {
                             .button()),
                     event.button()
                         .down());
-                case SDLEvents.SDL_EVENT_MOUSE_WHEEL -> input.wheelScrolled(
-                    event.wheel()
-                        .y());
+                case SDLEvents.SDL_EVENT_MOUSE_WHEEL -> input.wheelScrolled(event.wheel());
                 case SDLEvents.SDL_EVENT_WINDOW_CLOSE_REQUESTED -> closeRequested = true;
                 // a key such as Shift may be down while the focus changes
                 case SDLEvents.SDL_EVENT_WINDOW_FOCUS_GAINED -> input.copyKeyStates();
@@ -321,64 +328,9 @@ public final class Window {
                 case SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST -> input.releaseAll();
                 case SDLEvents.SDL_EVENT_KEY_DOWN, SDLEvents.SDL_EVENT_KEY_UP -> {
                     final var key = event.key();
-                    if (key.repeat() && !key.down()) break;
-                    final int sdlKeyCode = key.key();
-                    final int sdlScanCode = key.scancode();
-                    final int lwjglKey = KeyCodes.sdlKeycodeToLwjgl(sdlKeyCode);
-                    // Use sdlKeyCode directly for char (respects layout, avoids scancode->keycode roundtrip
-                    // which can be off by one if struct layout mismatches). PlanNH does the same
-                    // scancode->keycode via SDL_GetKeyFromScancode, but we keep both for comparison
-                    // and prefer sdlKeyCode when it is printable.
-                    final int rawKeyCode = SDLKeyboard.SDL_GetKeyFromScancode(sdlScanCode, key.mod(), false);
-                    char c = Character.MIN_VALUE;
-                    int charSource;
-                    // Prefer sdlKeyCode if it is printable, else fall back to raw
-                    if (sdlKeyCode >= SDLKeycode.SDLK_SPACE && sdlKeyCode <= SDLKeycode.SDLK_TILDE) {
-                        charSource = sdlKeyCode;
-                    } else if (rawKeyCode >= SDLKeycode.SDLK_SPACE && rawKeyCode <= SDLKeycode.SDLK_TILDE) {
-                        charSource = rawKeyCode;
-                    } else {
-                        charSource = -1;
-                    }
-                    if (charSource != -1) {
-                        c = (char) charSource;
-                        if ((key.mod() & SDLKeycode.SDL_KMOD_CTRL) != 0) {
-                            c = (char) (sdlKeyCode & 0x1f);
-                        }
-                        if (rawKeyCode != sdlKeyCode && rawKeyCode >= 32
-                            && rawKeyCode <= 126
-                            && sdlKeyCode >= 32
-                            && sdlKeyCode <= 126) {
-                            Offscreen.LOG.debug(
-                                "[Offscreen] keycode mismatch scancode {} -> raw {} ('{}') vs sdlKey {} ('{}') lwjgl {}",
-                                sdlScanCode,
-                                rawKeyCode,
-                                (char) rawKeyCode,
-                                sdlKeyCode,
-                                (char) sdlKeyCode,
-                                lwjglKey);
-                        }
-                    }
-                    final int scanKey = KeyCodes.sdlScancodeToLwjgl(sdlScanCode);
-                    if (Driver.INSTANCE.mainWindow.isMoveKey(scanKey)) {
+                    if (Driver.INSTANCE.mainWindow.isMoveKey(KeyCodes.sdlScancodeToLwjgl(key.scancode())))
                         moveRequested |= key.down() && !key.repeat();
-                        break;
-                    }
-                    final InputEvents.KeyAction action = !key.down() ? InputEvents.KeyAction.RELEASED
-                        : key.repeat() ? InputEvents.KeyAction.REPEATED : InputEvents.KeyAction.PRESSED;
-                    final Keyboard.KeyState state = !key.down() ? Keyboard.KeyState.RELEASE
-                        : key.repeat() ? Keyboard.KeyState.REPEAT : Keyboard.KeyState.PRESS;
-                    input.keyChanged(
-                        new InputEvents.KeyEvent(
-                            lwjglKey,
-                            scanKey,
-                            sdlKeyCode,
-                            sdlScanCode,
-                            rawKeyCode,
-                            action,
-                            key.mod(),
-                            0L),
-                        new Keyboard.KeyEvent(scanKey, lwjglKey, c, state, System.nanoTime()));
+                    else input.keyChanged(key);
                 }
                 case SDLEvents.SDL_EVENT_TEXT_INPUT -> {
                     final String text = event.text()
@@ -406,7 +358,6 @@ public final class Window {
         restoreMcContext();
     }
 
-    /** Replaces what the window shows by {@code ui}; the screens it showed close as if the player closed them. */
     public void setUI(HostUI ui) {
         if (!screenStack.entries.isEmpty()) closeHosted(screenStack.entries.get(0));
         screenStack.pushUI(ui);

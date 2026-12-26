@@ -50,6 +50,7 @@ public class EarlyMixinsLoader implements IFMLLoadingPlugin, IEarlyMixinLoader {
             mixins.add("GuiContainerAccessor");
             mixins.add("GuiScreenAccessor");
             mixins.add("GuiScreenBackground");
+            mixins.add("GuiTextFieldMixin");
             mixins.add("EntityRendererFocus");
             mixins.add("MinecraftAccessor");
 
