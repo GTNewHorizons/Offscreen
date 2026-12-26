@@ -14,23 +14,20 @@ public final class OffscreenAPI {
 
     private OffscreenAPI() {}
 
-    /** Hosts a client-only screen (synced GUIs open through their factory). */
     public static @Nullable Window open(Supplier<?> screenFactory) {
-        final Object screen = screenFactory.get();
-        if (screen == null) return null;
-        final HostUI ui = UIRegistry.resolve(screen);
-        if (ui == null) return null;
-        final Window w = new Window(screen.toString());
-        w.setUI(ui);
-        return w;
+        return open(screenFactory, UIRegistry::resolve);
     }
 
+    /**
+     * Hosts a client-only screen, or returns null when the window can't open. Synced GUIs open through their factory.
+     */
     public static <H extends HostUI> @Nullable Window open(Supplier<?> screenFactory, HostUIFactory<H> factory) {
         final Object screen = screenFactory.get();
         if (screen == null) return null;
         final HostUI ui = factory.create(screen);
         if (ui == null) return null;
         final Window w = new Window(screen.toString());
+        if (!w.isOpen()) return null;
         w.setUI(ui);
         return w;
     }

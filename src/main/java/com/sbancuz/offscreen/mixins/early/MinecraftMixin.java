@@ -14,7 +14,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
-@Mixin(Minecraft.class)
+// Angelica destroys the GPU device at the head of shutdownMinecraftApplet() too. offscreen$onShutdown() has to run
+// first, and handlers of lower-priority mixins are injected first
+@Mixin(value = Minecraft.class, priority = 900)
 public abstract class MinecraftMixin {
 
     @WrapMethod(method = "displayGuiScreen")
@@ -39,5 +41,18 @@ public abstract class MinecraftMixin {
     @Inject(method = "func_147121_ag", at = @At("HEAD"), cancellable = true)
     private void offscreen$routeRightClick(final CallbackInfo ci) {
         if (ServerContainerMultiplexer.INSTANCE.onWorldUse(false)) ci.cancel();
+    }
+
+    // func_147120_f() also runs before mods load. An injection in func_147120_f() would create Driver too early
+    @Inject(
+        method = "runGameLoop",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;func_147120_f()V", shift = At.Shift.AFTER))
+    private void offscreen$onFrameSubmitted(final CallbackInfo ci) {
+        Driver.INSTANCE.onFrameSubmitted();
+    }
+
+    @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"))
+    private void offscreen$onShutdown(final CallbackInfo ci) {
+        Driver.INSTANCE.onShutdown();
     }
 }
