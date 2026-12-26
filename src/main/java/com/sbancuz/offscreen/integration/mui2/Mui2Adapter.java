@@ -1,9 +1,6 @@
 package com.sbancuz.offscreen.integration.mui2;
 
 import java.lang.reflect.Field;
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
@@ -24,6 +21,7 @@ import com.cleanroommc.modularui.network.packets.PacketSyncHandler;
 import com.cleanroommc.modularui.network.packets.ReopenGuiPacket;
 import com.cleanroommc.modularui.network.packets.SyncConfig;
 import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.value.sync.ModularSyncManager;
 import com.cleanroommc.modularui.widgets.slot.ModularCraftingSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.sbancuz.offscreen.mixins.late.ClientScreenHandlerAccessor;
@@ -33,16 +31,16 @@ import com.sbancuz.offscreen.scope.container.ServerContainer;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
+import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 
 /** ModularUI2 adapter. Loaded only when ModularUI2 is present. */
 public final class Mui2Adapter implements ContainerAdapter {
 
     public static final Mui2Adapter INSTANCE = new Mui2Adapter();
+    private static final int NO_NETWORK_ID = -1;
 
     /** The packet that ModularUI2's {@code NetworkHandler} is sending on this thread. */
     private final ThreadLocal<IPacket> sending = new ThreadLocal<>();
-    /** The ModularUI2 network id of each container the server opened. */
-    public final Map<Container, Integer> networkIds = Collections.synchronizedMap(new WeakHashMap<>());
 
     private Mui2Adapter() {}
 
@@ -109,10 +107,6 @@ public final class Mui2Adapter implements ContainerAdapter {
         return multiplexer.idleAtQuietPlayerInventory() ? PayloadEffect.NEUTRAL : PayloadEffect.DROP;
     }
 
-    private int networkIdOf(final ServerContainer b) {
-        return networkIds.getOrDefault(b.clientContainer, -1);
-    }
-
     /** The private {@code networkId} of ReopenGuiPacket and CloseGuiPacket, or -1. */
     private int networkIdIn(final IPacket p) {
         try {
@@ -143,10 +137,19 @@ public final class Mui2Adapter implements ContainerAdapter {
     @Override
     public void onContainerClosed(final ServerContainer b) {
         final int networkId = networkIdOf(b);
-        networkIds.remove(b.clientContainer);
+        if (networkId != NO_NETWORK_ID) clientNetwork().offscreen$deactivate(networkId, true);
+    }
+
+    private int networkIdOf(final ServerContainer c) {
+        if (!(c.clientContainer instanceof ModularContainer modular) || modular.isClientOnly()) return NO_NETWORK_ID;
+        final Reference2IntMap<ModularSyncManager> networkIds = clientNetwork().offscreen$getNetworkIds();
+        final ModularSyncManager syncManager = modular.getSyncManager();
+        return networkIds.containsKey(syncManager) ? networkIds.getInt(syncManager) : NO_NETWORK_ID;
+    }
+
+    private ModularNetworkSideInvoker clientNetwork() {
         final Object client = ModularNetwork.CLIENT;
-        if (networkId >= 0 && client instanceof ModularNetworkSideInvoker side)
-            side.offscreen$deactivate(networkId, true);
+        return (ModularNetworkSideInvoker) client;
     }
 
     @Override

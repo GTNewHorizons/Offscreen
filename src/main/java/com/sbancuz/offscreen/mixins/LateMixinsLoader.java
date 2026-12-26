@@ -31,7 +31,6 @@ public class LateMixinsLoader implements ILateMixinLoader {
 
         if (loadedMods.contains(ModCompat.MODULAR_UI2.modId())) {
             mixins.add("ClientScreenHandlerAccessor");
-            mixins.add("GuiManagerOffscreenMixin");
             mixins.add("ModularNetworkSideInvoker");
             mixins.add("ClientScreenHandlerMixin");
             mixins.add("NetworkHandlerMixin");
