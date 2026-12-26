@@ -4,9 +4,9 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Queue;
-import java.util.concurrent.ArrayBlockingQueue;
 
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
@@ -37,15 +37,15 @@ public final class HostedInput implements Scope {
         "nanoTimeEvents", "dx", "dy", "dxAccum", "dyAccum", "dxFloat", "dyFloat", "dwheel", "fractionalWheelPosition",
         "sdlMouseButtonFlags" };
     private static final int X = 0, Y = 1, NEW_X = 2, NEW_Y = 3;
-    private static final int KEY_QUEUE_CAPACITY = 256;
 
     /** Null when lwjgl3ify's Mouse has another layout: hosted windows then get keyboard input only. */
     private static final Field[] MOUSE_FIELDS = resolveMouseFields();
 
     private final Object[] windowMouse;
     private final Object[] mainMouse = new Object[MOUSE_FIELD_NAMES.length];
-    private Queue<Keyboard.KeyEvent> windowKeys = newKeyQueue();
+    private final KeyEventQueue windowKeys = new KeyEventQueue();
     private Queue<Keyboard.KeyEvent> mainKeys;
+    private ByteBuffer mainKeyStates;
 
     /** lwjgl3ify hands key and text events to its listeners when it records them; hosted ones wait for the scope. */
     private final ArrayDeque<Object> listenerEvents = new ArrayDeque<>();
@@ -79,8 +79,9 @@ public final class HostedInput implements Scope {
         Mouse.addButtonEvent(lwjglButton, down);
     }
 
-    /** Releases the buttons still held, as if they came up where the pointer is. */
-    public void releaseButtons() {
+    /** Releases the pressed keys, and releases the pressed buttons at the position of the pointer. */
+    public void releaseAll() {
+        windowKeys.copyStates(ByteBuffer.allocateDirect(mainKeyStates.capacity()));
         if (MOUSE_FIELDS == null) return;
         int held = heldButtons;
         while (held != 0) {
@@ -102,6 +103,10 @@ public final class HostedInput implements Scope {
     public void keyChanged(final InputEvents.KeyEvent listenerEvent, final Keyboard.KeyEvent event) {
         listenerEvents.add(listenerEvent);
         Keyboard.addRawKeyEvent(event);
+    }
+
+    public void copyKeyStates() {
+        windowKeys.copyStates(mainKeyStates);
     }
 
     public void textEntered(final String text) {
@@ -141,15 +146,17 @@ public final class HostedInput implements Scope {
         if (depth++ > 0) return;
         mainKeys = Keyboard.eventQueue;
         Keyboard.eventQueue = windowKeys;
+        mainKeyStates = Keyboard.sdlKeyPressedArray;
+        Keyboard.sdlKeyPressedArray = windowKeys.keyStates;
         exchangeMouse(mainMouse, windowMouse);
     }
 
     @Override
     public void restore() {
         if (--depth > 0) return;
-        windowKeys = Keyboard.eventQueue;
         Keyboard.eventQueue = mainKeys;
         mainKeys = null;
+        Keyboard.sdlKeyPressedArray = mainKeyStates;
         exchangeMouse(windowMouse, mainMouse);
     }
 
@@ -207,12 +214,5 @@ public final class HostedInput implements Scope {
             .getDeclaredConstructor(int.class);
         queue.setAccessible(true);
         return queue.newInstance((int) capacity.invoke(live));
-    }
-
-    /** lwjgl3ify's key queue keeps the current event at its head, so it starts with a blank one. */
-    private static Queue<Keyboard.KeyEvent> newKeyQueue() {
-        final Queue<Keyboard.KeyEvent> q = new ArrayBlockingQueue<>(KEY_QUEUE_CAPACITY);
-        q.add(new Keyboard.KeyEvent(0, 0, '\0', Keyboard.KeyState.RELEASE, System.nanoTime()));
-        return q;
     }
 }

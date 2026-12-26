@@ -148,8 +148,7 @@ public final class Window {
 
     public void destroy() {
         if (sdlPtr == 0L) return;
-        // the keyboard shadow is released on every exit path
-        Driver.INSTANCE.router.releaseIfOwner(this);
+        focusState = false;
         MainThreadExec.runOnMainThread(() -> { SDLKeyboard.SDL_StopTextInput(sdlPtr); });
         restoreMcContext();
         renderer.awaitPresentation();
@@ -316,8 +315,10 @@ public final class Window {
                     event.wheel()
                         .y());
                 case SDLEvents.SDL_EVENT_WINDOW_CLOSE_REQUESTED -> closeRequested = true;
-                // SDL releases the held keys itself; a drag would never see its button come up
-                case SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST -> input.releaseButtons();
+                // a key such as Shift may be down while the focus changes
+                case SDLEvents.SDL_EVENT_WINDOW_FOCUS_GAINED -> input.copyKeyStates();
+                // the window doesn't get the release of a key or a button after the focus is lost
+                case SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST -> input.releaseAll();
                 case SDLEvents.SDL_EVENT_KEY_DOWN, SDLEvents.SDL_EVENT_KEY_UP -> {
                     final var key = event.key();
                     if (key.repeat() && !key.down()) break;
@@ -378,8 +379,6 @@ public final class Window {
                             key.mod(),
                             0L),
                         new Keyboard.KeyEvent(scanKey, lwjglKey, c, state, System.nanoTime()));
-
-                    shadowKey(sdlScanCode, key.down());
                 }
                 case SDLEvents.SDL_EVENT_TEXT_INPUT -> {
                     final String text = event.text()
@@ -389,13 +388,6 @@ public final class Window {
                 default -> {}
             }
         }
-    }
-
-    /** Hosted key state goes only into the shadow this window owns, never into the array SDL owns. */
-    private void shadowKey(final int scancode, final boolean down) {
-        final ByteBuffer keys = Keyboard.sdlKeyPressedArray;
-        if (!Driver.INSTANCE.router.ownsShadow(this) || keys == null) return;
-        if (scancode > 0 && scancode < keys.limit()) keys.put(scancode, (byte) (down ? 1 : 0));
     }
 
     private final IntBuffer wPtr = ByteBuffer.allocateDirect(4)

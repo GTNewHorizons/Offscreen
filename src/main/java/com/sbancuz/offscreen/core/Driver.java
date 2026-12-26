@@ -21,7 +21,7 @@ public class Driver {
     public static final Driver INSTANCE = new Driver();
 
     private final Map<Integer, Window> windows = new ConcurrentHashMap<>();
-    public final InputRouter router = new InputRouter(windows);
+    private final InputRouter router = new InputRouter(windows);
     public final MainWindow mainWindow = new MainWindow();
 
     @SubscribeEvent
@@ -53,7 +53,6 @@ public class Driver {
 
     public void removeWindow(final Window window) {
         if (!windows.containsKey(window.getId())) return;
-        router.releaseIfOwner(window);
         windows.remove(window.getId());
     }
 
