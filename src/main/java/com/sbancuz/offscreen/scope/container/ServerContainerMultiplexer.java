@@ -51,7 +51,6 @@ import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
 import com.sbancuz.offscreen.scope.container.ContainerAdapter.PayloadEffect;
 import com.sbancuz.offscreen.scope.container.ServerContainer.State;
-import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
 import com.sbancuz.offscreen.scope.container.routing.InboundPacketScope;
 import com.sbancuz.offscreen.scope.container.routing.MainWindowScope;
 import com.sbancuz.offscreen.scope.container.routing.MultiplexerScope;
@@ -547,7 +546,7 @@ public final class ServerContainerMultiplexer {
     /** A world interaction from an unhooked path while a container is open: pause it first, the server closes it. */
     public void pauseActiveForWorldUse() {
         LOG.warn("[Containers] world interaction from an unhooked path while {} is open: pausing it", active);
-        active.adapter.closeOnServer(active, this, !active.openedBy.canEverReopen());
+        active.adapter.closeOnServer(active, this, !active.isReopenable());
         afterRelease(active, true);
     }
 
@@ -581,8 +580,7 @@ public final class ServerContainerMultiplexer {
 
     /** The server opened {@code clientContainer}, shown by {@code screen}; it is the open container now. */
     public void onServerOpened(final Container clientContainer, final GuiScreen screen) {
-        OpeningInteraction openedBy = OpeningInteraction.NONE;
-        if (probes.oldestCause() instanceof OpeningInteraction o) openedBy = o;
+        final OpeningUse openedBy = probes.oldestCause() instanceof OpeningUse use ? use : null;
         final ServerContainer b = new ServerContainer(
             clientContainer,
             clientContainer.windowId,
@@ -688,7 +686,7 @@ public final class ServerContainerMultiplexer {
                 // the active container is open on the server too
                 if (b == active) closeActive(b);
                 else closeContainer(b);
-            } else if (b.state == State.PAUSED && b.openedBy.targetGoneForGood()) {
+            } else if (b.state == State.PAUSED && b.openedBy != null && b.openedBy.isTargetGone()) {
                 LOG.info("[Containers] {} lost access; closing it", b);
                 closeContainer(b);
             }
@@ -723,7 +721,8 @@ public final class ServerContainerMultiplexer {
         final ItemStack cursor = cursorStack();
         if (cursor != null && active.findParkingSlot(cursor)
             .isEmpty()) return OverlayHint.NO_PARK_SLOT;
-        if (!to.openedBy.canReplayNow()) return OverlayHint.CANNOT_REOPEN;
+        if (!to.isPlayerInventory() && (to.openedBy == null || !to.openedBy.canReplay()))
+            return OverlayHint.CANNOT_REOPEN;
         return OverlayHint.NONE;
     }
 

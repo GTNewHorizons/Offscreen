@@ -15,7 +15,6 @@ import net.minecraft.network.play.client.C0FPacketConfirmTransaction;
 import net.minecraft.network.play.client.C14PacketTabComplete;
 
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
-import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
 import com.sbancuz.offscreen.window.HostedScreen;
 import com.sbancuz.offscreen.window.Window;
 
@@ -77,10 +76,11 @@ public final class ServerProbes {
         sendBarrier(null, NOTHING);
     }
 
-    /** Records {@code interaction}, sent just now, as the cause of what the server opens in reply. */
-    public void attributeWorldUse(final OpeningInteraction interaction) {
+    /** Call right after the packet of {@code use}. */
+    public void attributeWorldUse(@Nullable final OpeningUse use) {
+        final ArrivalCause cause = use != null ? use : new ArrivalCause() {};
         // a held use key repeats, and a C14 per use could trip a server's spam limit
-        sendTracked(clickOutside(multiplexer.playerInventory(), null), interaction, ok -> {}, NOTHING);
+        sendTracked(clickOutside(multiplexer.playerInventory(), null), cause, ok -> {}, NOTHING);
     }
 
     /** {@code onAnswer} runs once the server has handled everything sent before. Does nothing without barriers. */

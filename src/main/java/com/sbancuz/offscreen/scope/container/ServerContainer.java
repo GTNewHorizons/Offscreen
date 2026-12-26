@@ -6,13 +6,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.WeakHashMap;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
 import com.sbancuz.offscreen.scope.container.ContainerAdapter.SlotOnClose;
-import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
 
 /**
  * Client record of one server-backed container: the player inventory (window id 0, never
@@ -38,14 +39,14 @@ public final class ServerContainer {
     public final Container clientContainer;
     public final int windowId;
     public final ContainerAdapter adapter;
-    /** Replayed to reopen the container. Without a replay, a paused container can't be activated again. */
-    public OpeningInteraction openedBy;
+    /** Null for a container that can't be reopened, such as a container from a mod packet. */
+    public @Nullable OpeningUse openedBy;
     public State state = State.OPEN;
     private OverlayHint hint = OverlayHint.NONE;
     private long hintUntil;
 
     public ServerContainer(final Container clientContainer, final int windowId, final ContainerAdapter adapter,
-        final OpeningInteraction openedBy) {
+        @Nullable final OpeningUse openedBy) {
         this.clientContainer = clientContainer;
         this.windowId = windowId;
         this.adapter = adapter;
@@ -54,7 +55,7 @@ public final class ServerContainer {
 
     /** The player inventory: always there, nothing to replay. */
     public static ServerContainer playerInventory(final Container inventoryContainer) {
-        return new ServerContainer(inventoryContainer, 0, ContainerAdapter.VANILLA, OpeningInteraction.INVENTORY);
+        return new ServerContainer(inventoryContainer, 0, ContainerAdapter.VANILLA, null);
     }
 
     /** The client container's slots; 1.7.10 keeps them in a raw list. */
@@ -65,6 +66,10 @@ public final class ServerContainer {
 
     public boolean isPlayerInventory() {
         return windowId == 0;
+    }
+
+    public boolean isReopenable() {
+        return isPlayerInventory() || openedBy != null;
     }
 
     public State state() {

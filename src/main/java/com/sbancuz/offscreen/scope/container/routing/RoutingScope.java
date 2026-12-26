@@ -17,11 +17,11 @@ import net.minecraft.network.play.client.C17PacketCustomPayload;
 
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.container.ContainerAdapter.PayloadEffect;
+import com.sbancuz.offscreen.scope.container.OpeningUse;
 import com.sbancuz.offscreen.scope.container.ScreenView;
 import com.sbancuz.offscreen.scope.container.ServerContainer;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 import com.sbancuz.offscreen.scope.container.ServerProbes;
-import com.sbancuz.offscreen.scope.container.reopen.OpeningInteraction;
 
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 
@@ -169,11 +169,11 @@ public abstract class RoutingScope implements Scope {
 
         // the server closes it anyway; may drop a loaded cursor
         if (!active.isPlayerInventory()) multiplexer.pauseActiveForWorldUse();
-        final OpeningInteraction o = OpeningInteraction.fromPacket(p);
+        final OpeningUse use = OpeningUse.recordPacket(p);
         return followedBy(
             send,
             () -> multiplexer.probes()
-                .attributeWorldUse(o));
+                .attributeWorldUse(use));
     }
 
     /** A mod payload, or a vanilla {@code MC|} channel message. */

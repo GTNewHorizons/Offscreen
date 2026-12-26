@@ -142,7 +142,7 @@ public final class GatedViewInput {
     private void refresh(final ServerContainer target) {
         final ServerContainer before = multiplexer.activeContainer();
         if (!multiplexer.isIdle() || target == before) return;
-        if (!before.openedBy.canEverReopen()) {
+        if (!before.isReopenable()) {
             target.showHint(OverlayHint.REFRESH_WOULD_LOSE);
             return;
         }

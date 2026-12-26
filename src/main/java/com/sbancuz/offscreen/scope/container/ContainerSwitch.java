@@ -73,8 +73,9 @@ public final class ContainerSwitch {
      * or wasn't reopened. Otherwise something opened that was not shown.
      */
     private void releaseAndReopen() {
-        if (!from.isPlayerInventory()) from.adapter.closeOnServer(from, multiplexer, !from.openedBy.canEverReopen());
-        to.openedBy.replay(multiplexer::sendAsMultiplexer);
+        if (!from.isPlayerInventory()) from.adapter.closeOnServer(from, multiplexer, !from.isReopenable());
+        // a parked stack may have taken the last empty hotbar slot
+        if (to.openedBy != null && to.openedBy.canReplay()) to.openedBy.replay(multiplexer::sendAsMultiplexer);
         multiplexer.probes()
             .ask(multiplexer.playerInventory(), this::landedAtPlayerInventory, multiplexer::resetToPlayerInventory);
     }

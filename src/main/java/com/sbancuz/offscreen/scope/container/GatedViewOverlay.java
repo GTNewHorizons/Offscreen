@@ -71,7 +71,7 @@ public final class GatedViewOverlay {
         if (multiplexer.isDegraded()) return StatCollector.translateToLocal("offscreen.container.status.unknown");
         if (b == multiplexer.activeContainer() || b.state == State.REOPENING)
             return StatCollector.translateToLocal("offscreen.container.status.busy");
-        if (b.openedBy.canEverReopen()) return StatCollector.translateToLocal("offscreen.container.status.snapshot");
+        if (b.isReopenable()) return StatCollector.translateToLocal("offscreen.container.status.snapshot");
         return StatCollector.translateToLocal("offscreen.container.status.paused");
     }
 
