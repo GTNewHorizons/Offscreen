@@ -15,7 +15,7 @@ public enum ModCompat {
     private final String modId;
     private volatile Boolean loaded;
 
-    ModCompat(final String modId) {
+    private ModCompat(final String modId) {
         this.modId = modId;
     }
 

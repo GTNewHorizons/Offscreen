@@ -1,11 +1,10 @@
 package com.sbancuz.offscreen.window.input;
 
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 
 import org.lwjgl.sdl.SDLEvents;
+import org.lwjgl.sdl.SDLKeyboard;
 import org.lwjgl.sdl.SDL_CommonEvent;
 import org.lwjgl.sdl.SDL_EventFilter;
 import org.lwjgl.sdl.SDL_WindowEvent;
@@ -19,11 +18,7 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 public final class InputRouter {
 
     private final Map<Integer, Window> windows;
-
-    private ByteBuffer savedKeyArray;
-    private final List<Short> heldScancodes = new ArrayList<>();
-    private Window keyShadowOwner;
-    private ByteBuffer shadowKeyArray;
+    private boolean isHostedWindowFocused;
 
     public InputRouter(final Map<Integer, Window> windows) {
         this.windows = windows;
@@ -31,47 +26,14 @@ public final class InputRouter {
         SDLEvents.SDL_SetEventFilter(filter, 0L);
     }
 
-    private void acquireKeyStateShadow(final Window owner) {
-        if (keyShadowOwner == owner) return;
-        if (keyShadowOwner != null) {
-            releaseKeyStateShadow();
-        }
-        final ByteBuffer real = Keyboard.sdlKeyPressedArray;
-        if (real == null) return;
-        if (shadowKeyArray == null || shadowKeyArray.capacity() != real.capacity()) {
-            shadowKeyArray = ByteBuffer.allocateDirect(real.capacity());
-        }
-        savedKeyArray = real;
-        shadowKeyArray.put(0, real, 0, real.capacity());
-        Keyboard.sdlKeyPressedArray = shadowKeyArray;
-        keyShadowOwner = owner;
-    }
-
-    private void releaseKeyStateShadow() {
-        if (savedKeyArray == null) return;
-        Keyboard.sdlKeyPressedArray = savedKeyArray;
-        savedKeyArray = null;
-        heldScancodes.clear();
-        keyShadowOwner = null;
-    }
-
-    private void updateGlobalKeyState(final short scancode, final boolean down) {
-        if (savedKeyArray == null) return;
-        final ByteBuffer shadow = org.lwjglx.input.Keyboard.sdlKeyPressedArray;
-        if (shadow == null || scancode < 0 || scancode >= shadow.capacity()) return;
-        shadow.put(scancode, (byte) (down ? 1 : 0));
-        if (down) {
-            if (!heldScancodes.contains(scancode)) heldScancodes.add(scancode);
-        } else {
-            heldScancodes.remove((Short) scancode);
-        }
-    }
-
-    public void releaseIfOwner(final Window owner) {
-        if (keyShadowOwner == owner) {
-            owner.setFocusState(false);
-            releaseKeyStateShadow();
-        }
+    /** {@link Keyboard#isKeyDown} is false in the main window while the player types in a hosted window. */
+    public void updateMainKeyStates() {
+        boolean isFocused = false;
+        for (final Window w : windows.values()) isFocused |= w.isFocused();
+        if (isFocused == isHostedWindowFocused) return;
+        isHostedWindowFocused = isFocused;
+        final ByteBuffer sdlStates = SDLKeyboard.SDL_GetKeyboardState();
+        Keyboard.sdlKeyPressedArray = isFocused ? ByteBuffer.allocateDirect(sdlStates.capacity()) : sdlStates;
     }
 
     private boolean onSdlEvent(final long userdata, final long eventPtr) {
@@ -98,10 +60,8 @@ public final class InputRouter {
         }
         if (type == SDLEvents.SDL_EVENT_WINDOW_FOCUS_GAINED) {
             window.setFocusState(true);
-            acquireKeyStateShadow(window);
         } else if (type == SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST) {
             window.setFocusState(false);
-            if (keyShadowOwner == window) releaseKeyStateShadow();
         }
 
         window.capture(eventPtr);

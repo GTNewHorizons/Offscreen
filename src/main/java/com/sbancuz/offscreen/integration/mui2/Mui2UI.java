@@ -10,14 +10,11 @@ import com.cleanroommc.modularui.screen.ModularScreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.scope.MuiScope;
 import com.sbancuz.offscreen.scope.Scope;
-import com.sbancuz.offscreen.scope.ScopePipeline;
-import com.sbancuz.offscreen.scope.ScreenScope;
 
 public class Mui2UI implements HostUI {
 
     private final ModularScreen screen;
     private final GuiScreen wrapper;
-    private final Scope scope;
 
     public Mui2UI(ModularScreen screen) {
         this.screen = screen;
@@ -29,11 +26,6 @@ public class Mui2UI implements HostUI {
             container.constructClientOnly();
             this.wrapper = new GuiContainerWrapper(container, screen).getGuiScreen();
         }
-
-        this.scope = ScopePipeline.builder()
-            .always(new ScreenScope(() -> this.wrapper))
-            .always(new MuiScope(this.screen))
-            .build();
     }
 
     protected final ModularScreen screen() {
@@ -42,7 +34,7 @@ public class Mui2UI implements HostUI {
 
     @Override
     public Scope scope() {
-        return scope;
+        return new MuiScope(screen);
     }
 
     @Override

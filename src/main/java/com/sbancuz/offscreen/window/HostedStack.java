@@ -1,169 +1,263 @@
 package com.sbancuz.offscreen.window;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.function.Consumer;
 
 import javax.annotation.Nullable;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.inventory.Container;
 
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
 import com.sbancuz.offscreen.compat.ModCompat;
+import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.integration.nei.NeiScope;
+import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
+import com.sbancuz.offscreen.scope.ScreenScope;
+import com.sbancuz.offscreen.scope.container.Caller;
+import com.sbancuz.offscreen.scope.container.CallerScope;
+import com.sbancuz.offscreen.scope.container.ServerContainer;
 import com.sbancuz.offscreen.window.input.HostedInput;
 
-import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
 
-public class HostedStack extends ObjectArrayList<HostedScreen<?>> {
+/**
+ * A screen that a GUI opens in a hosted window goes on top of the stack. The screen below is shown again after the top
+ * one closes.
+ */
+public final class HostedStack extends ScreenPlace {
 
-    private final ScopePipeline windowScopes;
+    private final Window window;
+    private final HostedInput input;
+    private Scope nei = Scope.NOP;
+    private final List<HostedScreen<?>> stack = new ArrayList<>();
+    /** Bottom to top. */
+    public final List<HostedScreen<?>> entries = Collections.unmodifiableList(stack);
+    private @Nullable GuiScreen runningScreen;
+    private @Nullable GuiScreen lastRunScreen;
+    /** False for a window that hasn't had a screen yet. */
+    private boolean isEmptied;
 
-    /** {@code input} is the window's lwjgl input, live while any of its screens runs. */
-    public HostedStack(final HostedInput input) {
-        windowScopes = ScopePipeline.builder()
-            .always(input)
-            .ifMod(ModCompat.NEI, () -> new NeiScope(this::resolveCurrentContainer))
-            .build();
+    public HostedStack(final Window window, final HostedInput input) {
+        this.window = window;
+        this.input = input;
+        if (!ModCompat.NEI.isLoaded()) return;
+        nei = new NeiScope(
+            () -> runningScreen instanceof GuiContainer gc ? gc : null,
+            () -> Driver.INSTANCE.mainWindow.screen() instanceof GuiContainer gc ? gc : null);
     }
 
-    private @Nullable GuiContainer resolveCurrentContainer() {
-        final HostedScreen<?> t = top();
-        if (t == null) return null;
-        final GuiScreen gs = t.getGuiScreen();
-        return gs instanceof GuiContainer gc ? gc : null;
+    public HostedScreen<?> top() {
+        return stack.get(stack.size() - 1);
     }
 
     @Override
-    public void clear() {
-        windowScopes.restore();
-        super.clear();
+    public @Nullable GuiScreen screen() {
+        return stack.isEmpty() ? null : top().getGuiScreen();
     }
 
-    public @Nullable HostedScreen<?> findEntry(final GuiScreen screen) {
-        for (HostedScreen<?> hostedScreen : this) {
-            if (hostedScreen.getGuiScreen() == screen) return hostedScreen;
+    private int indexOf(final GuiScreen screen) {
+        for (int i = 0; i < stack.size(); i++) {
+            if (stack.get(i)
+                .getGuiScreen() == screen) return i;
+        }
+        return -1;
+    }
+
+    private @Nullable ServerContainer containerFrom(final int index) {
+        for (int i = index; i >= 0; i--) {
+            final GuiScreen screen = stack.get(i)
+                .getGuiScreen();
+            if (multiplexer.containerOf(screen) instanceof ServerContainer c) return c;
         }
         return null;
     }
 
-    public void pushEntry(final HostedScreen<?> e) {
-        e.requestResize();
-        add(e);
+    @Override
+    public @Nullable ServerContainer gatingContainer() {
+        return containerFrom(stack.size() - 1);
     }
 
-    public void popTo(final HostedScreen<?> target) {
-        while (top() != target && size() > 1) {
-            pop().dispose();
+    @Override
+    public @Nullable GuiScreen screenOf(final ServerContainer c) {
+        for (final HostedScreen<?> hosted : stack) {
+            if (multiplexer.containerOf(hosted.getGuiScreen()) == c) return hosted.getGuiScreen();
         }
+        return null;
     }
 
-    /**
-     * Runs {@code action} on the top screen in its scopes. Minecraft's display size is the window's pixel size
-     * throughout, scopes included, so code sizing itself from it ({@code ScaledResolution}, scissor math, vanilla's
-     * mouse conversion) sizes itself for this window.
-     */
-    public void runScoped(final int pixelWidth, final int pixelHeight,
-        final Consumer<HostedScreen<? extends HostUI>> action) {
-        final Minecraft mc = Minecraft.getMinecraft();
-        final HostedScreen<?> screen = top();
-        final GuiScreen savedScreen = mc.currentScreen;
-        final int mainWidth = mc.displayWidth, mainHeight = mc.displayHeight;
-        boolean poisoned = false;
+    public boolean isEmptied() {
+        return isEmptied && stack.isEmpty();
+    }
 
-        mc.displayWidth = pixelWidth;
-        mc.displayHeight = pixelHeight;
-        windowScopes.enter();
+    public void runScoped(final Consumer<HostedScreen<?>> action) {
+        if (stack.isEmpty() || !multiplexer.isInWorld()) return;
+        final HostedScreen<?> hosted = top();
+        final CallerScope caller = new CallerScope(multiplexer, Caller.GUI, this);
+        final GuiScreen shown = runInScopes(hosted, caller, action);
+
+        if (!multiplexer.isInWorld()) return;
+        if (caller.mayOpenGui) multiplexer.checkpoints.send(null).place = this;
+        if (!stack.contains(hosted)) return;
+        final boolean isUnchanged = shown == hosted.getGuiScreen();
+        if (shown == null || (isUnchanged && caller.closedWithoutPacket)) closeTop(!caller.closedWithoutPacket);
+        else if (!isUnchanged) applyShown(shown);
+    }
+
+    private @Nullable GuiScreen runInScopes(final HostedScreen<?> hosted, final CallerScope caller,
+        final Consumer<HostedScreen<?>> action) {
+        final GuiScreen screen = hosted.getGuiScreen();
+        Container open = mc.thePlayer.inventoryContainer;
+        if (screen instanceof GuiContainer gc) open = gc.inventorySlots;
+        else if (containerFrom(stack.indexOf(hosted)) instanceof ServerContainer c) open = c.clientContainer;
+        final ScreenScope globals = new ScreenScope(
+            multiplexer.mainWindow,
+            screen,
+            open,
+            window.getPixelWidth(),
+            window.getPixelHeight());
+
+        final GuiScreen enclosing = runningScreen;
+        runningScreen = screen;
         try {
-            screen.scope()
-                .enter();
-
-            try {
-                action.accept(screen);
-            } catch (final Throwable t) {
-                poisoned = true;
-                Offscreen.LOG.error("[Offscreen] scoped action failed", t);
-            } finally {
-                if (!poisoned) {
-                    try {
-                        handleScreenChange(savedScreen);
-                    } catch (final Throwable t) {
-                        Offscreen.LOG.error("[Offscreen] screen-change handling failed", t);
-                    }
-                }
-                screen.scope()
-                    .restore();
-            }
+            ScopePipeline.of(caller, globals, input, nei, hosted.scope())
+                .run(() -> {
+                    // lwjgl3ify does the same at a screen change of the main window
+                    if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
+                    lastRunScreen = screen;
+                    action.accept(hosted);
+                });
+        } catch (final Throwable t) {
+            Offscreen.LOG.error("[Offscreen] scoped action failed", t);
         } finally {
-            windowScopes.restore();
-            mc.displayWidth = mainWidth;
-            mc.displayHeight = mainHeight;
+            runningScreen = enclosing;
         }
+        return globals.screenAtEnd;
     }
 
-    /**
-     * Closes the top screen as the player closing it would: its {@code onGuiClosed} inside its scope, then disposal.
-     */
-    public void closeTop(final int pixelWidth, final int pixelHeight) {
-        final HostedScreen<?> closing = top();
-        runScoped(
-            pixelWidth,
-            pixelHeight,
-            s -> s.getGuiScreen()
-                .onGuiClosed());
-        if (!remove(closing)) return; // it closed itself meanwhile
-        closing.dispose();
-        if (!isEmpty()) top().requestResize();
-    }
-
-    private void handleScreenChange(final GuiScreen prevTop) {
-        final Minecraft mc = Minecraft.getMinecraft();
-        final GuiScreen now = mc.currentScreen;
-        if (now == prevTop) return;
-
-        final HostedScreen<?> match = findEntry(now);
-        if (match != null) {
-            popTo(match);
-            match.requestResize();
+    private void applyShown(final GuiScreen shown) {
+        final int existing = indexOf(shown);
+        if (existing >= 0) {
+            change(true, () -> removeFrom(existing + 1));
             return;
         }
 
-        if (now == null) {
-            // the screen closed itself (displayGuiScreen already ran its onGuiClosed): the one below shows, or the
-            // window, now empty, is destroyed by its owner after the run
-            final HostedScreen<?> closed = pop();
-            Offscreen.LOG.info("[Offscreen] pop {} (close-to-null, depth {})", closed, size());
-            closed.dispose();
-            if (isEmpty()) return;
-            top().requestResize();
-            mc.currentScreen = top().getGuiScreen();
-            return;
-        }
-
-        pushStolen(now);
+        final ServerContainer replaced = gatingContainer();
+        final ServerContainer replacement = multiplexer.containerOf(shown);
+        change(false, () -> {
+            if (replaced != null && replacement != null && replaced != replacement) removeScreensOf(replaced);
+            pushScreen(shown);
+        });
     }
 
-    public void pushStolen(final GuiScreen stolen) {
-        final HostUI ui = UIRegistry.resolve(stolen);
-        if (ui == null) {
-            Offscreen.LOG.warn(
-                "[Offscreen] no UI factory for stolen screen: {}",
-                stolen.getClass()
-                    .getSimpleName());
-            return;
+    public void pushUI(final HostUI ui) {
+        final HostedScreen<?> hosted = new HostedScreen<>(ui);
+        hosted.requestResize();
+        stack.add(hosted);
+        isEmptied = false;
+    }
+
+    public void pushScreen(final GuiScreen screen) {
+        final HostUI ui = UIRegistry.resolve(screen);
+        pushUI(ui != null ? ui : new VanillaUI(screen));
+    }
+
+    @Override
+    public boolean canShow() {
+        return window.isOpen();
+    }
+
+    @Override
+    public GuiScreen show(final GuiScreen incoming) {
+        pushScreen(incoming);
+        final ScaledResolution size = new ScaledResolution(mc, window.getPixelWidth(), window.getPixelHeight());
+        runInScopes(
+            top(),
+            new CallerScope(multiplexer, Caller.GUI, this),
+            hosted -> hosted.resize(size.getScaledWidth(), size.getScaledHeight()));
+        return incoming;
+    }
+
+    @Override
+    public void replaceContainerWith(final GuiScreen opened, @Nullable final ServerContainer reopened) {
+        final int index = indexOf(opened);
+        if (index < 0) return;
+        final HostedScreen<?> arrived = stack.remove(index);
+        ServerContainer replaced = reopened;
+        if (replaced == null) replaced = multiplexer.containerOf(screen());
+        if (replaced != null) removeScreensOf(replaced);
+
+        stack.add(arrived);
+        arrived.requestResize();
+        isEmptied = false;
+    }
+
+    @Override
+    public void removeScreensOf(final ServerContainer c) {
+        final GuiScreen screen = screenOf(c);
+        if (screen != null) removeFrom(indexOf(screen));
+    }
+
+    private void removeFrom(final int index) {
+        while (stack.size() > index) {
+            final HostedScreen<?> closing = stack.remove(stack.size() - 1);
+            if (multiplexer.isInWorld()) runInScopes(
+                closing,
+                new CallerScope(multiplexer, Caller.GUI, this),
+                hosted -> hosted.getGuiScreen()
+                    .onGuiClosed());
+            closing.dispose();
         }
-        final HostedScreen<?> entry = new HostedScreen<>(ui);
-        entry.requestResize();
-        push(entry);
-        Offscreen.LOG.info(
-            "[Offscreen] STEAL {} (adapter: {}, depth {})",
-            stolen.getClass()
-                .getSimpleName(),
-            ui.getClass()
-                .getSimpleName(),
-            size());
+        if (stack.isEmpty()) isEmptied = true;
+        else top().requestResize();
+    }
+
+    @Override
+    public void closeTop(final boolean sendsPacket) {
+        change(sendsPacket, () -> removeFrom(stack.size() - 1));
+    }
+
+    @Override
+    public void onDisplayRequested(@Nullable final GuiScreen incoming, final Consumer<GuiScreen> vanilla) {
+        // `runScoped()` changes the stack when the GUI's code has returned
+        mc.currentScreen = incoming;
+    }
+
+    @Override
+    public void onCloseRequested(final boolean sendsPacket) {
+        mc.currentScreen = null;
+        final CallerScope caller = multiplexer.callerScope()
+            .screenScope();
+        caller.closedWithoutPacket |= !sendsPacket;
+    }
+
+    /** Removes the top screen without closing the screen. A covered container screen moves too. */
+    public List<HostedScreen<?>> takeTop() {
+        final ServerContainer gating = gatingContainer();
+        final GuiScreen base = gating == null ? screen() : screenOf(gating);
+        final List<HostedScreen<?>> top = stack.subList(indexOf(base), stack.size());
+        final List<HostedScreen<?>> taken = new ArrayList<>(top);
+        top.clear();
+        if (!stack.isEmpty()) top().requestResize();
+        return taken;
+    }
+
+    public void putBack(final List<HostedScreen<?>> taken) {
+        stack.addAll(taken);
+        top().requestResize();
+    }
+
+    /** Call when the world or the window is gone. The screens aren't closed. */
+    public void disposeAll() {
+        for (final HostedScreen<?> hosted : stack) hosted.dispose();
+        stack.clear();
     }
 }

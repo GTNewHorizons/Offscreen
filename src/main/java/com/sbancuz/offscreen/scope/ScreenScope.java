@@ -1,41 +1,81 @@
 package com.sbancuz.offscreen.scope;
 
-import java.util.function.Supplier;
+import javax.annotation.Nullable;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.inventory.Container;
 
-import com.sbancuz.offscreen.Offscreen;
+import com.sbancuz.offscreen.window.MainWindow;
 
 public final class ScreenScope implements Scope {
 
-    private final Supplier<GuiScreen> wrapperScreenSupplier;
-    private GuiScreen savedScreen;
-    private boolean savedFocus;
+    private record Globals(@Nullable GuiScreen screen, @Nullable Container openContainer, int displayWidth,
+        int displayHeight) {}
 
-    public ScreenScope(final Supplier<GuiScreen> wrapperScreenSupplier) {
-        this.wrapperScreenSupplier = wrapperScreenSupplier;
+    private final Minecraft mc = Minecraft.getMinecraft();
+    private final EntityClientPlayerMP player = mc.thePlayer;
+    private final MainWindow mainWindow;
+    private final Globals inside;
+    private Globals outside;
+    public @Nullable GuiScreen screenAtEnd;
+
+    public ScreenScope(final MainWindow mainWindow, @Nullable final GuiScreen screen, final Container openContainer,
+        final int pixelWidth, final int pixelHeight) {
+        this.mainWindow = mainWindow;
+        this.inside = new Globals(screen, openContainer, pixelWidth, pixelHeight);
+    }
+
+    public ScreenScope(final MainWindow mainWindow, @Nullable final GuiScreen screen, final Container openContainer) {
+        this.mainWindow = mainWindow;
+        this.inside = new Globals(screen, openContainer, mc.displayWidth, mc.displayHeight);
     }
 
     @Override
     public void enter() {
-        final Minecraft mc = Minecraft.getMinecraft();
-        savedFocus = mc.inGameHasFocus;
-        savedScreen = mc.currentScreen;
-        mc.currentScreen = wrapperScreenSupplier.get();
+        outside = capture();
+        screenAtEnd = inside.screen;
+        if (mainWindow.borrower == null) mainWindow.borrower = this;
+        apply(inside);
     }
 
     @Override
     public void restore() {
-        final Minecraft mc = Minecraft.getMinecraft();
-        mc.currentScreen = savedScreen;
-        savedScreen = null;
-        if (savedFocus && mc.currentScreen == null && !mc.inGameHasFocus) {
-            try {
-                mc.setIngameFocus();
-            } catch (final Throwable t) {
-                Offscreen.LOG.warn("[Offscreen] setIngameFocus restoration failed", t);
-            }
+        screenAtEnd = mc.currentScreen;
+        apply(outside);
+        if (mainWindow.borrower != this) return;
+        mainWindow.borrower = null;
+        mainWindow.syncOpenContainer();
+    }
+
+    public @Nullable GuiScreen mainScreen() {
+        // `borrower` is the outermost scope, so the replaced globals are the main window's
+        return outside.screen;
+    }
+
+    public void lendBack(final Runnable change) {
+        final Globals borrowed = capture();
+        apply(outside);
+        mainWindow.borrower = null;
+        try {
+            change.run();
+        } finally {
+            outside = capture();
+            mainWindow.borrower = this;
+            apply(borrowed);
         }
+    }
+
+    private Globals capture() {
+        final Container openContainer = player == null ? null : player.openContainer;
+        return new Globals(mc.currentScreen, openContainer, mc.displayWidth, mc.displayHeight);
+    }
+
+    private void apply(final Globals globals) {
+        mc.currentScreen = globals.screen;
+        mc.displayWidth = globals.displayWidth;
+        mc.displayHeight = globals.displayHeight;
+        if (player != null) player.openContainer = globals.openContainer;
     }
 }
