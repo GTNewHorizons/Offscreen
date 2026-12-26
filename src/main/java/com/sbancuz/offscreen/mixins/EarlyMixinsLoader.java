@@ -60,6 +60,7 @@ public class EarlyMixinsLoader implements IFMLLoadingPlugin, IEarlyMixinLoader {
                 throw new IllegalStateException("Offscreen requires Angelica on the client");
             }
             mixins.add("MinecraftMixin");
+            mixins.add("VideoOptionsScreenMixin");
         }
 
         return mixins;

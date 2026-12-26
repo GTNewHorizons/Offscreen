@@ -43,6 +43,7 @@ public final class SdlGpuPresentPath implements PresentPath {
     private boolean fenceQueryInverted;
     private boolean isMetal;
     private boolean isPresentModeChosen;
+    private boolean isVsyncRequested;
     private boolean isVsynced;
     private volatile boolean claimed;
 
@@ -119,19 +120,38 @@ public final class SdlGpuPresentPath implements PresentPath {
     }
 
     private void choosePresentMode(final long window) {
+        isVsynced = isVsyncRequested || !chooseNonBlockingMode(window);
+        if (!isVsynced) return;
+        if (!setPresentMode(window, SDLGPU.SDL_GPU_PRESENTMODE_VSYNC)) {
+            Offscreen.LOG.warn("[Offscreen] SDL_SetGPUSwapchainParameters failed: {}", SDLError.SDL_GetError());
+        }
+        Offscreen.LOG.info("[Offscreen] presenting with VSYNC");
+    }
+
+    private boolean chooseNonBlockingMode(final long window) {
         for (final int mode : NON_BLOCKING_MODES) {
             if (!SDLGPU.SDL_WindowSupportsGPUPresentMode(device, window, mode)) continue;
-            if (SDLGPU.SDL_SetGPUSwapchainParameters(device, window, SDLGPU.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode)) {
+            if (setPresentMode(window, mode)) {
                 Offscreen.LOG.info("[Offscreen] presenting with {}", presentModeName(mode));
-                return;
+                return true;
             }
         }
-        isVsynced = true;
-        Offscreen.LOG.info("[Offscreen] presenting with VSYNC");
+        return false;
+    }
+
+    private boolean setPresentMode(final long window, final int mode) {
+        return SDLGPU.SDL_SetGPUSwapchainParameters(device, window, SDLGPU.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
     }
 
     private static String presentModeName(final int mode) {
         return mode == SDLGPU.SDL_GPU_PRESENTMODE_MAILBOX ? "MAILBOX" : "IMMEDIATE";
+    }
+
+    @Override
+    public void requestVsync(final boolean isRequested) {
+        if (isVsyncRequested == isRequested) return;
+        isVsyncRequested = isRequested;
+        isPresentModeChosen = false;
     }
 
     @Override

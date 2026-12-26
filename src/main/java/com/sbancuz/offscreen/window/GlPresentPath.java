@@ -21,6 +21,8 @@ public final class GlPresentPath implements PresentPath {
     private int presentationFramebuffer;
     private long attachedGeneration = -1;
     private volatile long presentationFence;
+    private boolean isVsyncRequested;
+    private boolean isVsynced;
 
     @Override
     public boolean prepare() {
@@ -51,8 +53,13 @@ public final class GlPresentPath implements PresentPath {
     }
 
     @Override
+    public void requestVsync(final boolean isRequested) {
+        isVsyncRequested = isRequested;
+    }
+
+    @Override
     public boolean isVsynced() {
-        return false;
+        return isVsynced;
     }
 
     @Override
@@ -81,6 +88,7 @@ public final class GlPresentPath implements PresentPath {
                 Offscreen.LOG.error("[Offscreen] present MakeCurrent failed");
                 return;
             }
+            if (isVsynced != isVsyncRequested) updateSwapInterval();
             GL32C.glWaitSync(rendered, 0, GL32C.GL_TIMEOUT_IGNORED);
             blit(source, pixelWidth, pixelHeight);
             presentationFence = GL32C.glFenceSync(GL32C.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -92,6 +100,13 @@ public final class GlPresentPath implements PresentPath {
         } finally {
             GL32C.glDeleteSync(rendered);
         }
+    }
+
+    private void updateSwapInterval() {
+        if (!SDLVideo.SDL_GL_SetSwapInterval(isVsyncRequested ? 1 : 0)) {
+            Offscreen.LOG.warn("[Offscreen] SDL_GL_SetSwapInterval failed: {}", Window.sdlError());
+        }
+        isVsynced = isVsyncRequested;
     }
 
     @Override

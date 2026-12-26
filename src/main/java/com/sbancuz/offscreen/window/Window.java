@@ -240,8 +240,11 @@ public final class Window {
         final WindowState state = windowState;
         if (!isOpen() || !state.isVisible()) return;
 
-        int targetFps = focusState ? OffscreenConfig.focusedFps : OffscreenConfig.unfocusedFps;
-        // presenting at the full refresh rate fills the swapchain, and the next acquire then blocks SDL's main thread
+        presentPath.requestVsync(OffscreenConfig.vsync);
+        final int fpsLimit = focusState ? OffscreenConfig.focusedFps : OffscreenConfig.unfocusedFps;
+        int targetFps = fpsLimit == OffscreenConfig.UNCAPPED_FPS ? Integer.MAX_VALUE : fpsLimit;
+        // presenting at the full refresh rate fills the swapchain. The next acquire of SDL GPU then blocks SDL's main
+        // thread, and the next swap of OpenGL blocks the game
         if (presentPath.isVsynced() && state.refreshRate() > 1)
             targetFps = Math.min(targetFps, state.refreshRate() - 1);
         renderer.setTargetFps(targetFps);

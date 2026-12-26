@@ -6,7 +6,7 @@ Minecraft 1.7.10 client-only mod. Open any GUI screens in their own OS windows.
 
 - lwjgl3ify
 - GTNHLib
-- Angelica 2.2.27 or newer
+- Angelica 2.2.29 or newer
 
 ## Supports
 
@@ -18,6 +18,8 @@ Minecraft 1.7.10 client-only mod. Open any GUI screens in their own OS windows.
 ## Usage
 
 Press F7 with a screen open to move it to a new window. Press F7 in that window to move it back.
+
+Set the windows' frame rate limits and VSync in Options > Video Settings > Offscreen Windows.
 
 ## API
 

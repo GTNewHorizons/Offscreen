@@ -17,6 +17,10 @@ public interface PresentPath {
 
     boolean attach(long window);
 
+    /** Takes effect from the next presented frame. */
+    void requestVsync(boolean isRequested);
+
+    /** Can be true without a request, when the display doesn't have another mode. */
     boolean isVsynced();
 
     /** Returns false to skip this frame. */
