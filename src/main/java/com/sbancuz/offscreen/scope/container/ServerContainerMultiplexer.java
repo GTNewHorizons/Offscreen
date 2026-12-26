@@ -1,0 +1,606 @@
+package com.sbancuz.offscreen.scope.container;
+
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import javax.annotation.Nullable;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.gui.inventory.GuiContainerCreative;
+import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.Packet;
+import net.minecraft.network.play.client.C0DPacketCloseWindow;
+import net.minecraft.network.play.client.C0EPacketClickWindow;
+import net.minecraft.network.play.server.S01PacketJoinGame;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import com.sbancuz.offscreen.config.ContainerProtocolConfig;
+import com.sbancuz.offscreen.core.Driver;
+import com.sbancuz.offscreen.mixins.early.MinecraftAccessor;
+import com.sbancuz.offscreen.scope.ScopePipeline;
+import com.sbancuz.offscreen.scope.ScreenScope;
+import com.sbancuz.offscreen.window.MainWindow;
+import com.sbancuz.offscreen.window.ScreenPlace;
+import com.sbancuz.offscreen.window.Window;
+
+import lombok.Getter;
+import lombok.experimental.Accessors;
+
+/**
+ * A server has one open container per player. The client may show several containers. The active container is the open
+ * one, and the other containers are paused snapshots. A click on a slot of a paused container reopens the container.
+ * <p>
+ * A procedure changes the open container with a batch of packets, and input for containers is dropped until the server
+ * has answered the {@link Checkpoint} of the batch. Call only from the main thread, except the checks of outbound
+ * packets.
+ */
+@Accessors(fluent = true)
+public final class ServerContainerMultiplexer {
+
+    public static final Logger LOG = LogManager.getLogger("Offscreen/Containers");
+    public static final ServerContainerMultiplexer INSTANCE = new ServerContainerMultiplexer();
+    private static final int MAX_RESETS = 4;
+
+    public final Minecraft mc = Minecraft.getMinecraft();
+    public final GatedViewInput gatedInput = new GatedViewInput(this);
+    public final GatedViewOverlay overlay = new GatedViewOverlay(this);
+    private final OutboundPackets outbound = new OutboundPackets(this);
+    @Getter
+    private final List<ContainerAdapter> adapters = new CopyOnWriteArrayList<>();
+
+    public MainWindow mainWindow;
+    private Thread mainThread;
+    private CallerScope callerScope;
+    private CallerScope otherThreadScope;
+    public @Nullable InboundPacket handledPacket;
+
+    private boolean joined;
+    private boolean isDead;
+    @Getter
+    private ServerContainer playerInventory;
+    @Getter
+    private ServerContainer active;
+    private final Map<Container, ServerContainer> openedContainers = new IdentityHashMap<>();
+    private final Set<Container> closeLogicRan = Collections.newSetFromMap(new WeakHashMap<>());
+
+    public ServerCheckpoints checkpoints = new ServerCheckpoints(this);
+    @Getter
+    private @Nullable ContainerSwitch runningSwitch;
+    /** The client has sent the close of the active container, and waits for the answer. */
+    @Getter
+    private boolean isReleased;
+    /** A packet since the last question proves which container is open. */
+    private boolean hasProof;
+    public boolean asksAgain;
+    @Getter
+    private int resets;
+    /** The open container is unknown, because {@link #MAX_RESETS} resets failed. */
+    @Getter
+    private boolean isDegraded;
+    private final Queue<Runnable> whenIdle = new ArrayDeque<>();
+
+    private boolean gotPackets;
+    private int stalledTicks;
+
+    private ServerContainerMultiplexer() {}
+
+    public void init(final MainWindow main) {
+        mainWindow = main;
+        mainThread = Thread.currentThread();
+        callerScope = new CallerScope(this, Caller.GAME, main);
+        otherThreadScope = new CallerScope(this, Caller.OTHER_THREAD, main);
+        gatedInput.register();
+    }
+
+    public void registerAdapter(final ContainerAdapter adapter) {
+        adapters.add(0, adapter);
+    }
+
+    public void onDisplayGuiScreen(@Nullable final GuiScreen incoming, final Consumer<GuiScreen> vanilla) {
+        if (!isInWorld() || !isMainThread()) {
+            vanilla.accept(incoming);
+            return;
+        }
+
+        final CallerScope scope = callerScope.screenScope();
+        if (scope.caller == Caller.MAIN_SCREEN_CHANGE) vanilla.accept(incoming);
+        else if (handledPacket != null && scope.caller == Caller.PACKET_HANDLER) handledPacket.show(incoming);
+        else scope.place.onDisplayRequested(incoming, vanilla);
+    }
+
+    /** Returns false when vanilla has to handle the call. */
+    public boolean onCloseScreen(final boolean sendsPacket) {
+        if (!isInWorld() || !isMainThread()) return false;
+        if (isPlayerDead()) {
+            onDeath();
+            mainWindow.changeScreen(null);
+            return true;
+        }
+
+        final CallerScope scope = callerScope.screenScope();
+        if (handledPacket != null && scope.caller == Caller.PACKET_HANDLER) handledPacket.closeGui();
+        else scope.place.onCloseRequested(sendsPacket);
+        return true;
+    }
+
+    public void onInboundPacket(final Packet packet, final Runnable handler) {
+        gotPackets = true;
+        if (packet instanceof S01PacketJoinGame) {
+            handler.run();
+            onJoin();
+        } else if (isInWorld() && !InboundPacket.WORLD_PACKETS.contains(packet.getClass())) {
+            new InboundPacket(this, packet).handle(handler);
+        } else {
+            handler.run();
+        }
+    }
+
+    public void onOutboundPacket(final Packet packet, final Runnable send) {
+        if (isInWorld()) outbound.route(packet, send);
+        else send.run();
+    }
+
+    public boolean allowsClick(final int windowId) {
+        return !isInWorld() || outbound.allowsClick(windowId);
+    }
+
+    public boolean allowsClientCloseLogic(final Container c) {
+        // a paused container isn't closed
+        return !isInWorld() || (containerOf(c) == null && !closeLogicRan.contains(c));
+    }
+
+    /**
+     * Returns true to cancel the action. The action runs after a switch to the inventory, if the key is still pressed.
+     */
+    public boolean onWorldUse(final boolean isMountKey) {
+        if (!isInWorld() || !isMainThread()) return false;
+        if (isIdle() && active.isPlayerInventory() && cursorStack() == null) return false;
+        switchTo(playerInventory, true, isReached -> {
+            if (!isReached) return;
+            final KeyBinding key = isMountKey ? mc.gameSettings.keyBindInventory : mc.gameSettings.keyBindUseItem;
+            if (!key.getIsKeyPressed()) return;
+            if (isMountKey) mc.thePlayer.func_110322_i();
+            else((MinecraftAccessor) mc).offscreen$rightClick();
+        });
+        return true;
+    }
+
+    private boolean isMainThread() {
+        return Thread.currentThread() == mainThread;
+    }
+
+    public CallerScope callerScope() {
+        return isMainThread() ? callerScope : otherThreadScope;
+    }
+
+    public CallerScope swapCallerScope(final CallerScope entered) {
+        final CallerScope replaced = callerScope;
+        callerScope = entered;
+        return replaced;
+    }
+
+    public void runAsMultiplexer(final Runnable action) {
+        new CallerScope(this, Caller.MULTIPLEXER, mainWindow).run(action);
+    }
+
+    public void send(final Packet packet) {
+        runAsMultiplexer(() -> mc.thePlayer.sendQueue.addToSendQueue(packet));
+    }
+
+    public boolean isInWorld() {
+        return joined && mc.thePlayer != null && mc.theWorld != null;
+    }
+
+    public boolean isIdle() {
+        return joined && !isDegraded && checkpoints.awaited == null;
+    }
+
+    private boolean isReopening() {
+        return isReleased && runningSwitch != null && !runningSwitch.target.isPlayerInventory();
+    }
+
+    public @Nullable ItemStack cursorStack() {
+        return mc.thePlayer.inventory.getItemStack();
+    }
+
+    public boolean playerInventoryDropsNothing() {
+        return cursorStack() == null && !playerInventory.wouldDropItemsOnClose();
+    }
+
+    private @Nullable ServerContainer containerOf(final Container c) {
+        if (c == playerInventory.clientContainer) return playerInventory;
+        return openedContainers.get(c);
+    }
+
+    public @Nullable ServerContainer containerOf(@Nullable final GuiScreen screen) {
+        if (playerInventory == null) return null;
+        if (screen instanceof GuiContainerCreative) return playerInventory;
+        if (screen instanceof GuiContainer gc) return containerOf(gc.inventorySlots);
+        return null;
+    }
+
+    public boolean hasContainerOf(final ContainerAdapter adapter) {
+        for (final ServerContainer c : openedContainers.values()) if (c.adapter == adapter) return true;
+        return false;
+    }
+
+    public @Nullable ScreenPlace placeOf(final ServerContainer c) {
+        if (mainWindow.screenOf(c) != null) return mainWindow;
+        for (final Window w : Driver.INSTANCE.getWindows()) if (w.stack()
+            .screenOf(c) != null) return w.stack();
+        return null;
+    }
+
+    public @Nullable ScreenPlace placeOfOpenedGui(final boolean isOpenedByServer) {
+        if (isOpenedByServer && isReopening()) return placeOf(runningSwitch.target);
+        final ScreenPlace place = checkpoints.placeOfOpenedGui();
+        return place != null && place.canShow() ? place : mainWindow;
+    }
+
+    public ContainerAdapter adapterOf(final GuiScreen screen) {
+        for (final ContainerAdapter a : adapters) if (a.handles(screen)) return a;
+        return ContainerAdapter.VANILLA;
+    }
+
+    public void onInventoryOpen() {
+        hasProof = true;
+        final ServerContainer former = active;
+        active = playerInventory;
+        // the server closed the container without an S2E
+        if (!isReleased) close(former);
+    }
+
+    public void onServerOpened(final GuiContainer screen, @Nullable final ScreenPlace place) {
+        final ServerContainer reopened = isReopening() ? runningSwitch.target : null;
+        final OpeningUse use = reopened != null ? reopened.openedBy : checkpoints.takeOpeningUse();
+        active = new ServerContainer(screen.inventorySlots, adapterOf(screen), use);
+        openedContainers.put(screen.inventorySlots, active);
+        hasProof = true;
+
+        if (place != null) place.replaceContainerWith(screen, reopened);
+        if (reopened != null) {
+            runningSwitch.target = active;
+            close(reopened);
+        }
+        checkpoints.onServerOpened();
+    }
+
+    public void onServerClosed() {
+        mc.thePlayer.inventory.setItemStack(null);
+        final ServerContainer closed = active;
+        // to change the page of a menu, a server closes one GUI and opens the next one
+        final ScreenPlace place = placeOf(closed);
+        active = playerInventory;
+        hasProof = true;
+        close(closed);
+
+        if (isReleased || isDegraded) {
+            asksAgain = true;
+            return;
+        }
+        if (closed.isPlayerInventory()) {
+            // vanilla closes any screen on an S2E
+            removeScreensOf(closed);
+            mainWindow.closeFreeScreen();
+        }
+        abandonSwitch();
+        proveOpenContainer(() -> {}).place = place;
+    }
+
+    public Checkpoint proveOpenContainer(final Runnable next) {
+        hasProof = false;
+        stalledTicks = 0;
+        return checkpoints.waitForContents(playerInventory, () -> onAsked(next));
+    }
+
+    private void onAsked(final Runnable next) {
+        // a missing answer to the click on the inventory means that the former container is still open
+        final boolean isUnchanged = !isReleased && !active.isPlayerInventory();
+        if (!hasProof && !isUnchanged) {
+            tryReset();
+            return;
+        }
+
+        isReleased = false;
+        resets = 0;
+        if (asksAgain) {
+            asksAgain = false;
+            proveOpenContainer(next);
+            return;
+        }
+        next.run();
+    }
+
+    /** Call when the open container may have changed without an S2D or an S2E. */
+    public void checkOpenContainer() {
+        if (handledPacket != null) handledPacket.checksOpenContainer = true;
+        else if (checkpoints.awaited != null || isDegraded) asksAgain = true;
+        else proveOpenContainer(() -> {});
+    }
+
+    /** Call {@link #proveOpenContainer} afterwards. */
+    public void release() {
+        final boolean isFinal = !active.isReopenable() || placeOf(active) == null;
+        active.adapter.closeOnServer(active, this, isFinal);
+        isReleased = true;
+    }
+
+    /** Closes the open container, whichever it is. Call after a packet that contradicts {@link #active}. */
+    public void reset() {
+        if (ContainerProtocolConfig.debugLog) LOG.warn("reset active={}", active, new Throwable());
+        else LOG.warn("reset active={}", active);
+        resets = 0;
+        isDegraded = false;
+        tryReset();
+    }
+
+    private void tryReset() {
+        abandonSwitch();
+        asksAgain = false;
+        if (++resets > MAX_RESETS) {
+            LOG.error("reset.failed attempts={}: the server's open container is unknown", MAX_RESETS);
+            isDegraded = true;
+            checkpoints.awaited = null;
+            return;
+        }
+
+        send(new C0DPacketCloseWindow(active.windowId));
+        mc.thePlayer.inventory.setItemStack(null);
+        isReleased = true;
+        proveOpenContainer(() -> {});
+    }
+
+    /** @param leavesParked the cursor stack stays in the inventory */
+    public void switchTo(final ServerContainer target, final boolean leavesParked, final Consumer<Boolean> onEnded) {
+        final boolean canStart = checkpoints.barrierSupported || !checkpoints.hasUnansweredAction();
+        if (!isIdle() || !canStart) {
+            onEnded.accept(false);
+            return;
+        }
+        runningSwitch = new ContainerSwitch(this, target, leavesParked, onEnded);
+        checkpoints.afterPlayerActions(runningSwitch::start);
+    }
+
+    public void endSwitch(final boolean isReached) {
+        final ContainerSwitch ended = runningSwitch;
+        runningSwitch = null;
+        ended.onEnded.accept(isReached);
+    }
+
+    private void abandonSwitch() {
+        if (runningSwitch != null) endSwitch(false);
+    }
+
+    public void clickSlot(final ServerContainer c, final Slot slot, final Consumer<Boolean> onAnswered) {
+        final short transactionId = c.clientContainer.getNextTransactionID(mc.thePlayer.inventory);
+        final ScreenPlace place = placeOf(c);
+        final GuiScreen screen = place == null ? mc.currentScreen : place.screenOf(c);
+        final CallerScope caller = new CallerScope(this, Caller.MULTIPLEXER, mainWindow);
+
+        ScopePipeline.of(caller, new ScreenScope(mainWindow, screen, c.clientContainer))
+            .run(() -> {
+                final ItemStack predicted = c.clientContainer.slotClick(slot.slotNumber, 0, 0, mc.thePlayer);
+                checkpoints.waitForClick(
+                    new C0EPacketClickWindow(c.windowId, slot.slotNumber, 0, 0, predicted, transactionId),
+                    onAnswered);
+            });
+    }
+
+    public void openInWindow(final Supplier<Window> window, final Runnable trigger) {
+        if (!isInWorld() || isDegraded) return;
+        runWhenIdle(() -> switchTo(playerInventory, true, isReached -> {
+            if (!isReached) return;
+            runAsMultiplexer(trigger);
+            proveOpenContainer(() -> {}).newWindow = window;
+        }));
+    }
+
+    public void runWhenIdle(final Runnable action) {
+        whenIdle.add(action);
+        if (isIdle()) onProcedureEnded();
+    }
+
+    public void onProcedureEnded() {
+        if (!isIdle()) return;
+        stalledTicks = 0;
+        if (asksAgain) {
+            asksAgain = false;
+            proveOpenContainer(() -> {});
+        }
+        closeUnshown();
+        while (isIdle() && !whenIdle.isEmpty()) whenIdle.remove()
+            .run();
+    }
+
+    public void onScreenClosed(final ServerContainer c, final boolean sendsPacket) {
+        if (!isInWorld()) return;
+        if (c == active && c.isPlayerInventory()) {
+            if (isIdle()) closePlayerInventory(sendsPacket);
+        } else if (c == active && !sendsPacket) {
+            mc.thePlayer.inventory.setItemStack(null);
+            checkOpenContainer();
+        }
+        closeUnshown();
+    }
+
+    /** The server drops the cursor stack and the items in the crafting grid when the inventory closes. */
+    public void closePlayerInventory(final boolean sendsPacket) {
+        final boolean isUnchanged = playerInventoryDropsNothing();
+        if (sendsPacket) send(new C0DPacketCloseWindow(0));
+        checkpoints.send(null).closesInventory = true;
+        mc.thePlayer.inventory.setItemStack(null);
+        if (!isUnchanged) checkOpenContainer();
+    }
+
+    private void closeUnshown() {
+        if (!isIdle()) return;
+        ServerContainer closing = findClosing();
+        while (closing != null) {
+            close(closing);
+            closing = findClosing();
+        }
+
+        if (active.isPlayerInventory() || placeOf(active) != null) return;
+        checkpoints.afterPlayerActions(() -> {
+            // the container may have a screen again after the wait
+            if (active.isPlayerInventory() || placeOf(active) != null) return;
+            release();
+            mc.thePlayer.inventory.setItemStack(null);
+            proveOpenContainer(() -> {});
+        });
+    }
+
+    private @Nullable ServerContainer findClosing() {
+        for (final ServerContainer c : openedContainers.values()) {
+            if (c == active) continue;
+            if (placeOf(c) == null || (c.openedBy != null && c.openedBy.isTargetGone())) return c;
+        }
+        return null;
+    }
+
+    private void close(final ServerContainer c) {
+        if (!openedContainers.containsKey(c.clientContainer)) return;
+        // remove the screens first. `allowsClientCloseLogic()` is false for a container in `openedContainers`
+        removeScreensOf(c);
+        openedContainers.remove(c.clientContainer);
+        runClientCloseLogic(c.clientContainer);
+        c.adapter.onContainerClosed(c);
+    }
+
+    private void removeScreensOf(final ServerContainer c) {
+        mainWindow.removeScreensOf(c);
+        for (final Window w : Driver.INSTANCE.getWindows()) w.stack()
+            .removeScreensOf(c);
+    }
+
+    /**
+     * Close logic may move or drop items on the client. The items on the server are unchanged, so the inventory is
+     * restored.
+     */
+    private void runClientCloseLogic(final Container c) {
+        if (!closeLogicRan.add(c)) return;
+        final InventoryPlayer inventory = mc.thePlayer.inventory;
+        final ItemStack[] mainInventory = copyStacks(inventory.mainInventory);
+        final ItemStack[] armor = copyStacks(inventory.armorInventory);
+        final ItemStack cursor = ItemStack.copyItemStack(inventory.getItemStack());
+
+        final CallerScope caller = new CallerScope(this, Caller.CLOSE_LOGIC, mainWindow);
+        try {
+            ScopePipeline.of(caller, new ScreenScope(mainWindow, mc.currentScreen, c))
+                .run(() -> c.onContainerClosed(mc.thePlayer));
+        } catch (final RuntimeException e) {
+            LOG.warn("closeLogic.failed container={}", c.getClass(), e);
+        } finally {
+            System.arraycopy(mainInventory, 0, inventory.mainInventory, 0, mainInventory.length);
+            System.arraycopy(armor, 0, inventory.armorInventory, 0, armor.length);
+            inventory.setItemStack(cursor);
+        }
+    }
+
+    private ItemStack[] copyStacks(final ItemStack[] stacks) {
+        final ItemStack[] copies = new ItemStack[stacks.length];
+        for (int i = 0; i < stacks.length; i++) copies[i] = ItemStack.copyItemStack(stacks[i]);
+        return copies;
+    }
+
+    private void onJoin() {
+        forgetEverything();
+        joined = true;
+        usePlayerInventory();
+        checkpoints.send(null);
+        proveOpenContainer(() -> {});
+    }
+
+    private void usePlayerInventory() {
+        playerInventory = new ServerContainer(mc.thePlayer.inventoryContainer, ContainerAdapter.VANILLA, null);
+        active = playerInventory;
+    }
+
+    public void onRespawn() {
+        closeEverything();
+        usePlayerInventory();
+        isDead = false;
+        reset();
+        runWhenIdle(() -> { for (final ContainerAdapter a : adapters) a.afterRespawn(this); });
+    }
+
+    private boolean isPlayerDead() {
+        return mc.thePlayer.isDead || mc.thePlayer.getHealth() <= 0f;
+    }
+
+    public void onDeath() {
+        if (isDead) return;
+        isDead = true;
+        if (!active.isPlayerInventory()) send(new C0DPacketCloseWindow(active.windowId));
+        closeEverything();
+        active = playerInventory;
+        proveOpenContainer(() -> {});
+    }
+
+    private void closeEverything() {
+        abandonSwitch();
+        while (!openedContainers.isEmpty()) close(
+            openedContainers.values()
+                .iterator()
+                .next());
+        removeScreensOf(playerInventory);
+    }
+
+    /** Call after a disconnect. Packets can't be sent. */
+    private void forgetEverything() {
+        joined = false;
+        abandonSwitch();
+        Driver.INSTANCE.closeAll();
+        mainWindow.covered = null;
+        openedContainers.clear();
+        whenIdle.clear();
+
+        checkpoints = new ServerCheckpoints(this);
+        isReleased = false;
+        asksAgain = false;
+        isDegraded = false;
+        resets = 0;
+        isDead = false;
+    }
+
+    public void tick() {
+        if (!isInWorld()) {
+            if (joined) forgetEverything();
+            return;
+        }
+
+        if (isPlayerDead()) onDeath();
+        else isDead = false;
+        resetIfStalled();
+        closeUnshown();
+        mainWindow.restoreIngameFocus();
+    }
+
+    /** When the server ignores C14s, an answer can be lost. An early reset is harmless. */
+    private void resetIfStalled() {
+        final boolean isWatched = isDegraded || !checkpoints.barrierConfirmed;
+        final boolean isRunning = gotPackets && !mc.isGamePaused();
+        gotPackets = false;
+        // a switch is refused while a click is unanswered
+        final boolean isWaiting = !isIdle() || checkpoints.hasUnansweredAction();
+        if (!isWaiting || !isWatched) stalledTicks = 0;
+        else if (isRunning && ++stalledTicks >= ContainerProtocolConfig.watchdogTicks) reset();
+    }
+}

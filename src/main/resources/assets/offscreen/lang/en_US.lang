@@ -1,4 +1,33 @@
-offscreen.video_settings.tab=Offscreen Windows
+offscreen.container.status.unknown=Server state unknown - click to retry
+offscreen.container.status.busy=Busy...
+offscreen.container.status.snapshot=Snapshot - click to activate  [refresh]
+offscreen.container.status.paused=Paused - cannot be reopened from here
+
+offscreen.container.hint.pinned=The active GUI holds items that would drop
+offscreen.container.hint.no_park_slot=No free slot for the held item
+offscreen.container.hint.park_failed=Could not park the held item
+offscreen.container.hint.cannot_reopen=Paused: it cannot be reopened from here
+offscreen.container.hint.not_reopened=The server did not reopen it
+offscreen.container.hint.held_item_left=Held item left in the inventory
+offscreen.container.hint.refresh_would_lose=Refresh would pause the active GUI for good
+
+offscreen.chat.moving_inventories_disabled=Moving inventories into another window is disabled in the Mod Config, enable it at your own risk!
+
+key.offscreen=Offscreen
+key.offscreen.move=Move GUI to or from its own window
+key.offscreen.refresh=Refresh paused GUI
+key.offscreen.open=Test: open inventory
+key.offscreen.mui2_nei=Test: ModularUI2 with NEI
+key.offscreen.mui2_nonei=Test: ModularUI2 without NEI
+key.offscreen.mui2_synced=Test: synced ModularUI2
+
+offscreen.config.category.general=General
+offscreen.config.category.containers=Containers
+offscreen.config.category.debug=Debug
+offscreen.config.containers.allow_moving_inventories=Allow moving inventories into another window
+offscreen.config.debug.enable_test_uis=Enable test UIs
+
+offscreen.video_settings.tab=Offscreen
 offscreen.config.general.focused_fps=Focused Window Framerate
 offscreen.config.general.focused_fps.tooltip=Frame rate limit while the window has focus. Doesn't affect the main window.
 offscreen.config.general.unfocused_fps=Unfocused Window Framerate

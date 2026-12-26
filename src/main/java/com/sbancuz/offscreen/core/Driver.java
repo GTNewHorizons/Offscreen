@@ -10,6 +10,7 @@ import java.util.function.Predicate;
 
 import net.minecraft.client.Minecraft;
 
+import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 import com.sbancuz.offscreen.window.MainWindow;
 import com.sbancuz.offscreen.window.Window;
 import com.sbancuz.offscreen.window.input.InputRouter;
@@ -36,16 +37,18 @@ public class Driver {
 
     @SubscribeEvent
     public void onClientTick(final TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
-        if (Minecraft.getMinecraft().theWorld == null && !windows.isEmpty()) {
+        if (event.phase == TickEvent.Phase.START) {
+            router.updateMainKeyStates();
+            return;
+        }
+        ServerContainerMultiplexer.INSTANCE.tick();
+        if (Minecraft.getMinecraft().theWorld == null) {
             closeAll();
-            SessionRegistry.INSTANCE.disposeAll();
             return;
         }
         for (final Window w : windows.values()) {
             w.update();
         }
-        SessionRegistry.INSTANCE.tickAll();
     }
 
     public void onFrameSubmitted() {
@@ -69,7 +72,6 @@ public class Driver {
 
     public void removeWindow(final Window window) {
         if (!windows.containsKey(window.getId())) return;
-        router.releaseIfOwner(window);
         windows.remove(window.getId());
         closedWindows.add(window);
     }

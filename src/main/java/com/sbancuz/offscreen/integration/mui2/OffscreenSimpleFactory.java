@@ -1,7 +1,5 @@
 package com.sbancuz.offscreen.integration.mui2;
 
-import javax.annotation.Nullable;
-
 import net.minecraft.client.Minecraft;
 
 import com.cleanroommc.modularui.api.IGuiHolder;
@@ -12,6 +10,7 @@ import com.cleanroommc.modularui.screen.ModularScreen;
 import com.cleanroommc.modularui.screen.UISettings;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.sbancuz.offscreen.api.OffscreenAPI;
+import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 import com.sbancuz.offscreen.window.Window;
 
 import cpw.mods.fml.relauncher.Side;
@@ -28,27 +27,20 @@ public class OffscreenSimpleFactory extends SimpleGuiFactory {
         super(name, holder(modId, builder));
     }
 
-    /** Opens this GUI in a new offscreen window, or null. */
-    public @Nullable Window openOffscreen() {
+    public void openOffscreen() {
         final Minecraft mc = Minecraft.getMinecraft();
-        if (mc.theWorld == null || mc.thePlayer == null) return null;
-        final Window window = new Window(getFactoryName());
-        if (!window.isOpen()) return null;
-        if (new MuiSyncedSession(window, this, new GuiData(mc.thePlayer)).isClosed()) return null;
-        return window;
+        if (mc.theWorld == null || mc.thePlayer == null) return;
+        OffscreenAPI.open(getFactoryName(), this::openClient);
     }
 
-    /** Closes the live window for this factory, or opens it. */
-    public @Nullable Window toggleOffscreen() {
-        final MuiSyncedSession existing = MuiSyncedSession.findActive(this);
+    public void toggleOffscreen() {
+        final Window existing = OffscreenAPI.findByTitle(getFactoryName());
         if (existing != null) {
-            // While the open is still in flight the window is blank; key repeats from holding
-            // the toggle key would otherwise open and instantly dispose it (flicker + close).
-            if (existing.isOpening()) return existing.window();
-            existing.dispose();
-            return null;
+            OffscreenAPI.close(existing);
+            return;
         }
-        return openOffscreen();
+        // the multiplexer isn't idle until the server has answered an earlier open
+        if (ServerContainerMultiplexer.INSTANCE.isIdle()) openOffscreen();
     }
 
     /** Builds the main panel on both sides; no client-only references. */

@@ -1,124 +1,263 @@
 package com.sbancuz.offscreen.window;
 
+import java.util.List;
+import java.util.function.Consumer;
+
 import javax.annotation.Nullable;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.util.ChatComponentTranslation;
+import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.util.IChatComponent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
 
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.opengl.Display;
 
-import com.sbancuz.offscreen.compat.ModCompat;
-import com.sbancuz.offscreen.compat.Mui2Compat;
+import com.sbancuz.offscreen.config.ContainerProtocolConfig;
+import com.sbancuz.offscreen.scope.ScreenScope;
+import com.sbancuz.offscreen.scope.container.Caller;
+import com.sbancuz.offscreen.scope.container.CallerScope;
+import com.sbancuz.offscreen.scope.container.ServerContainer;
 
 import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
 
-/**
- * The main window's screen slot: moving its screen to a new hosted window with the move key,
- * and a hosted window's top screen back.
- */
 @Lwjgl3Aware
-public final class MainWindow {
+public final class MainWindow extends ScreenPlace {
 
-    private final Minecraft mc = Minecraft.getMinecraft();
+    /** The outermost scope that replaced Minecraft's GUI globals, or null. */
+    public @Nullable ScreenScope borrower;
+    /** The container screen under a screen without a container. */
+    public @Nullable GuiScreen covered;
 
     private final KeyBinding moveKey = new KeyBinding("key.offscreen.move", Keyboard.KEY_F7, "key.offscreen");
-    /** The move key is polled per frame: the screen's input handling drains the key events. */
-    private boolean moveDown, movePending;
+    /** The key is polled, because the screen's input handling drains the key events. */
+    private boolean wasMoveKeyDown, isMovePending;
+    private boolean hadScreen, wasInactive;
 
     public void register() {
         ClientRegistry.registerKeyBinding(moveKey);
         MinecraftForge.EVENT_BUS.register(this);
     }
 
-    public @Nullable GuiScreen screen() {
-        return mc.currentScreen;
-    }
-
-    private boolean isInWorld() {
-        return mc.theWorld != null && mc.thePlayer != null;
-    }
-
-    // ================================================================== input and updates
-
-    /** Whether runTick is handling the main window's own screen, in a world. */
-    private boolean handlesOwnScreen(final GuiScreen screen) {
-        return screen == mc.currentScreen && isInWorld();
-    }
-
-    /** Wraps {@code currentScreen.handleInput()} in {@code runTick}: the move key, then the screen's input. */
-    public void onHandleInput(final GuiScreen screen, final Runnable original) {
-        if (!handlesOwnScreen(screen)) {
-            original.run();
-            return;
-        }
-        final boolean move = movePending;
-        movePending = false;
-        if (move && moveToNewWindow()) return;
-
-        original.run();
-    }
-
-    /** Drawn after the main window's screen: the MOVE key poll. */
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public void onDrawScreenPost(final GuiScreenEvent.DrawScreenEvent.Post event) {
-        if (event.gui != screen() || !isInWorld()) return;
-        final int key = moveKey.getKeyCode();
-        final boolean down = Display.isActive() && key > 0 && Keyboard.isKeyDown(key);
-        movePending |= down && !moveDown;
-        moveDown = down;
-    }
-
-    // ================================================================== moving screens between windows
-
     public boolean isMoveKey(final int keyCode) {
         return keyCode == moveKey.getKeyCode();
     }
 
-    /** To a new hosted window: no displayGuiScreen, no onGuiClosed, no packet. */
-    public boolean moveToNewWindow() {
-        final GuiScreen s = screen();
-        if (s == null) return false;
-        final Window w = new Window(
-            s.getClass()
+    @Override
+    public @Nullable GuiScreen screen() {
+        return borrower == null ? mc.currentScreen : borrower.mainScreen();
+    }
+
+    @Override
+    public @Nullable GuiScreen screenOf(final ServerContainer c) {
+        if (multiplexer.containerOf(screen()) == c) return screen();
+        return multiplexer.containerOf(covered) == c ? covered : null;
+    }
+
+    @Override
+    public @Nullable ServerContainer gatingContainer() {
+        final ServerContainer own = multiplexer.containerOf(screen());
+        return own != null ? own : multiplexer.containerOf(covered);
+    }
+
+    private boolean isFree(@Nullable final GuiScreen screen) {
+        return screen != null && multiplexer.containerOf(screen) == null;
+    }
+
+    public void onHandleInput(final GuiScreen screen, final Runnable original) {
+        if (isForeign(screen)) {
+            original.run();
+            return;
+        }
+        final boolean isMoving = isMovePending;
+        isMovePending = false;
+        if (isMoving && moveToNewWindow()) return;
+        runAsGui(() -> multiplexer.gatedInput.handleInput(this, original));
+    }
+
+    /** A paused container is a snapshot, so the screen isn't updated. */
+    public void onUpdateScreen(final GuiScreen screen, final Runnable original) {
+        if (isForeign(screen)) original.run();
+        else if (receivesInput()) runAsGui(original);
+    }
+
+    private boolean isForeign(final GuiScreen screen) {
+        return borrower != null || screen != mc.currentScreen || !multiplexer.isInWorld();
+    }
+
+    private void runAsGui(final Runnable body) {
+        final GuiScreen before = mc.currentScreen;
+        final CallerScope caller = new CallerScope(multiplexer, Caller.GUI, this);
+        caller.run(body);
+        if (caller.closedWithoutPacket && before == screen()) closeTop(false);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onDrawScreenPost(final GuiScreenEvent.DrawScreenEvent.Post event) {
+        if (isForeign(event.gui)) return;
+        final int key = moveKey.getKeyCode();
+        final boolean isDown = Display.isActive() && key > 0 && Keyboard.isKeyDown(key);
+        isMovePending |= isDown && !wasMoveKeyDown;
+        wasMoveKeyDown = isDown;
+        multiplexer.overlay.draw(this, event.gui.width, event.gui.height);
+    }
+
+    private boolean moveToNewWindow() {
+        if (gatingContainer() != null && !ContainerProtocolConfig.allowMovingInventories) {
+            final IChatComponent refusal = new ChatComponentTranslation("offscreen.chat.moving_inventories_disabled");
+            refusal.getChatStyle()
+                .setColor(EnumChatFormatting.RED);
+            mc.thePlayer.addChatMessage(refusal);
+            return false;
+        }
+
+        final GuiScreen moved = mc.currentScreen;
+        if (multiplexer.runningSwitch() != null) return false;
+        final Window window = new Window(
+            moved.getClass()
                 .getSimpleName());
-        if (!w.isOpen()) return false;
+        if (!window.isOpen()) return false;
 
-        if (ModCompat.MODULAR_UI2.isLoaded()) Mui2Compat.detachFromMainWindow(s);
-
+        final GuiScreen under = covered;
+        covered = null;
         mc.currentScreen = null;
-        w.pushScreen(s);
-        // the main window is the game again
+        TextFieldHandler.resetTextInput();
+        syncOpenContainer();
+        if (under != null) moveTo(window, under);
+        moveTo(window, moved);
+
         if (Display.isActive() && !mc.inGameHasFocus) mc.setIngameFocus();
+        restoreIngameFocus();
         return true;
     }
 
-    /** From hosted window {@code w}, only if the main window has no screen: its top screen moves. */
-    public void moveFromWindow(final Window w) {
-        final HostedStack st = w.stack();
-        if (st.isEmpty() || screen() != null || !isInWorld()) return;
-        final HostedScreen<?> moving = st.pop();
-
-        if (!showMoved(moving.getGuiScreen())) {
-            // a GuiOpenEvent listener refused: undo
-            mc.displayGuiScreen(null);
-            st.pushEntry(moving);
-            return;
-        }
-        if (st.isEmpty()) w.destroy();
-        else st.top()
-            .requestResize();
+    private void moveTo(final Window window, final GuiScreen screen) {
+        multiplexer.adapterOf(screen)
+            .detachFromMainWindow(screen);
+        window.stack()
+            .pushScreen(screen);
     }
 
-    /** Shows a moved screen; false when a GuiOpenEvent listener refused it. */
-    private boolean showMoved(final GuiScreen s) {
-        mc.displayGuiScreen(s);
-        return mc.currentScreen == s;
+    public void moveFromWindow(final Window window) {
+        final boolean isBusy = borrower != null || multiplexer.runningSwitch() != null || !multiplexer.isInWorld();
+        if (isBusy || screen() != null) return;
+        final HostedStack stack = window.stack();
+        final List<HostedScreen<?>> moving = stack.takeTop();
+
+        for (final HostedScreen<?> hosted : moving) {
+            final GuiScreen before = mc.currentScreen;
+            changeScreen(hosted.getGuiScreen());
+            if (mc.currentScreen != hosted.getGuiScreen()) {
+                // a listener of `GuiOpenEvent` has canceled the change
+                changeScreen(null);
+                covered = null;
+                stack.putBack(moving);
+                return;
+            }
+            onScreenChanged(before);
+        }
+        if (stack.entries.isEmpty()) window.destroy();
+    }
+
+    public void changeScreen(@Nullable final GuiScreen next) {
+        final Runnable change = () -> {
+            mc.displayGuiScreen(next);
+            syncOpenContainer();
+        };
+        new CallerScope(multiplexer, Caller.MAIN_SCREEN_CHANGE, this).run(() -> {
+            if (borrower == null) change.run();
+            else borrower.lendBack(change);
+        });
+    }
+
+    public void syncOpenContainer() {
+        if (mc.thePlayer == null) return;
+        mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
+        if (mc.currentScreen instanceof GuiContainer gc && gc.inventorySlots != null)
+            mc.thePlayer.openContainer = gc.inventorySlots;
+    }
+
+    /** Call after a screen change, when the container of the new screen is registered. */
+    public void onScreenChanged(@Nullable final GuiScreen old) {
+        if (!isFree(screen())) covered = null;
+        else if (multiplexer.containerOf(old) != null) covered = old;
+        if (borrower == null) syncOpenContainer();
+        restoreIngameFocus();
+    }
+
+    public void restoreIngameFocus() {
+        if (borrower != null || !multiplexer.isInWorld()) return;
+        final boolean hasScreen = mc.currentScreen != null;
+        final boolean isInactive = !Display.isActive();
+        final boolean regainsFocus = !hasScreen && !isInactive && (hadScreen || wasInactive);
+        if (regainsFocus && !mc.inGameHasFocus) mc.setIngameFocus();
+        hadScreen = hasScreen;
+        wasInactive = isInactive;
+    }
+
+    @Override
+    public boolean canShow() {
+        return true;
+    }
+
+    @Override
+    public GuiScreen show(final GuiScreen incoming) {
+        final GuiScreen before = screen();
+        changeScreen(incoming);
+        final GuiScreen shown = screen();
+        return shown == null || shown == before ? incoming : shown;
+    }
+
+    @Override
+    public void replaceContainerWith(final GuiScreen opened, @Nullable final ServerContainer reopened) {
+        // `displayGuiScreen()` has replaced the screen already
+    }
+
+    @Override
+    public void removeScreensOf(final ServerContainer c) {
+        final boolean isCovered = multiplexer.containerOf(covered) == c;
+        if (isCovered) covered = null;
+        if (multiplexer.containerOf(screen()) != c && !(isCovered && isFree(screen()))) return;
+        changeScreen(null);
+        restoreIngameFocus();
+    }
+
+    public void closeFreeScreen() {
+        if (covered == null && isFree(screen())) changeScreen(null);
+    }
+
+    @Override
+    public void closeTop(final boolean sendsPacket) {
+        final GuiScreen closing = screen();
+        change(sendsPacket, () -> {
+            changeScreen(isFree(closing) ? covered : null);
+            onScreenChanged(closing);
+        });
+    }
+
+    @Override
+    public void onDisplayRequested(@Nullable final GuiScreen incoming, final Consumer<GuiScreen> vanilla) {
+        final GuiScreen old = screen();
+        change(true, () -> {
+            vanilla.accept(incoming);
+            onScreenChanged(old);
+        });
+    }
+
+    @Override
+    public void onCloseRequested(final boolean sendsPacket) {
+        final boolean isInventoryOpen = multiplexer.isIdle() && multiplexer.active()
+            .isPlayerInventory();
+        if (screen() != null) closeTop(sendsPacket);
+        // a C0D without a screen still drops the cursor stack
+        else if (sendsPacket && isInventoryOpen) multiplexer.closePlayerInventory(true);
     }
 }
