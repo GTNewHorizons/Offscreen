@@ -65,6 +65,7 @@ public class EarlyMixinsLoader implements IFMLLoadingPlugin, IEarlyMixinLoader {
             mixins.add("GuiContainerMixin");
             mixins.add("PlayerControllerMPMixin");
             mixins.add("EntityClientPlayerMPMixin");
+            mixins.add("VideoOptionsScreenMixin");
         }
 
         return mixins;

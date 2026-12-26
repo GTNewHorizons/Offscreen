@@ -6,7 +6,7 @@ Minecraft 1.7.10 client-only mod. Open any GUI screens in their own OS windows.
 
 - lwjgl3ify
 - GTNHLib
-- Angelica 2.2.27 or newer
+- Angelica 2.2.29 or newer
 
 ## Supports
 
@@ -22,6 +22,8 @@ Press F7 with a screen open to move it to a new window. Press F7 in that window 
 Container GUIs (chests, machines, the inventory) work in any window, several at once. The server keeps only one
 container open per player, so one of them is live and the others are dimmed snapshots: click a snapshot to make
 it the live one, or press F6 over it to refresh its contents.
+
+Set the windows' frame rate limits and VSync in Options > Video Settings > Offscreen Windows.
 
 ## API
 

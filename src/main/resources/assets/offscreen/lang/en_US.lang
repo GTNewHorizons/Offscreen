@@ -24,7 +24,13 @@ key.offscreen.mui2_synced=Test: synced ModularUI2
 offscreen.config.category.general=General
 offscreen.config.category.containers=Containers
 offscreen.config.category.debug=Debug
-offscreen.config.general.focused_fps=Focused window FPS
-offscreen.config.general.unfocused_fps=Unfocused window FPS
 offscreen.config.containers.allow_moving_inventories=Allow moving inventories into another window
 offscreen.config.debug.enable_test_uis=Enable test UIs
+
+offscreen.video_settings.tab=Offscreen
+offscreen.config.general.focused_fps=Focused Window Framerate
+offscreen.config.general.focused_fps.tooltip=Frame rate limit while the window has focus. Doesn't affect the main window.
+offscreen.config.general.unfocused_fps=Unfocused Window Framerate
+offscreen.config.general.unfocused_fps.tooltip=Frame rate limit while the window isn't focused. Doesn't affect the main window.
+offscreen.config.general.vsync=Window VSync
+offscreen.config.general.vsync.tooltip=Prevents tearing. Doesn't affect the main window.
