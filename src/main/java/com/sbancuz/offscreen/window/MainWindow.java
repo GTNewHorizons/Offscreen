@@ -8,12 +8,16 @@ import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.util.ChatComponentTranslation;
+import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.util.IChatComponent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
 
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.opengl.Display;
 
+import com.sbancuz.offscreen.config.ContainerProtocolConfig;
 import com.sbancuz.offscreen.scope.ScreenScope;
 import com.sbancuz.offscreen.scope.container.Caller;
 import com.sbancuz.offscreen.scope.container.CallerScope;
@@ -107,6 +111,14 @@ public final class MainWindow extends ScreenPlace {
     }
 
     private boolean moveToNewWindow() {
+        if (gatingContainer() != null && !ContainerProtocolConfig.allowMovingInventories) {
+            final IChatComponent refusal = new ChatComponentTranslation("offscreen.chat.moving_inventories_disabled");
+            refusal.getChatStyle()
+                .setColor(EnumChatFormatting.RED);
+            mc.thePlayer.addChatMessage(refusal);
+            return false;
+        }
+
         final GuiScreen moved = mc.currentScreen;
         if (multiplexer.runningSwitch() != null) return false;
         final Window window = new Window(

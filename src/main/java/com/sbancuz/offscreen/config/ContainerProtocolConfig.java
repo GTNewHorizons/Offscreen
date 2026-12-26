@@ -7,6 +7,11 @@ import com.sbancuz.offscreen.Offscreen;
 @Config.LangKey("offscreen.config.category.containers")
 public class ContainerProtocolConfig {
 
+    @Config.LangKey("offscreen.config.containers.allow_moving_inventories")
+    @Config.Comment("Allow moving inventories into another window. Enable at your own risk: items may be lost")
+    @Config.DefaultBoolean(false)
+    public static boolean allowMovingInventories = false;
+
     @Config.Comment("Keep a container active while slots the mod cannot classify hold items")
     @Config.DefaultBoolean(true)
     public static boolean pinUnknownSlots = true;

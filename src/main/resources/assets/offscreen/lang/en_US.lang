@@ -11,6 +11,8 @@ offscreen.container.hint.not_reopened=The server did not reopen it
 offscreen.container.hint.held_item_left=Held item left in the inventory
 offscreen.container.hint.refresh_would_lose=Refresh would pause the active GUI for good
 
+offscreen.chat.moving_inventories_disabled=Moving inventories into another window is disabled in the Mod Config, enable it at your own risk!
+
 key.offscreen=Offscreen
 key.offscreen.move=Move GUI to or from its own window
 key.offscreen.refresh=Refresh paused GUI
@@ -24,4 +26,5 @@ offscreen.config.category.containers=Containers
 offscreen.config.category.debug=Debug
 offscreen.config.general.focused_fps=Focused window FPS
 offscreen.config.general.unfocused_fps=Unfocused window FPS
+offscreen.config.containers.allow_moving_inventories=Allow moving inventories into another window
 offscreen.config.debug.enable_test_uis=Enable test UIs
