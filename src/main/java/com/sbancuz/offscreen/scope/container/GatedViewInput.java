@@ -11,32 +11,27 @@ import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
 
 import com.sbancuz.offscreen.mixins.early.GuiContainerAccessor;
+import com.sbancuz.offscreen.window.ScreenPlace;
 
 import cpw.mods.fml.client.registry.ClientRegistry;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
 /**
- * The gate in front of every view's input, the same for the main window and for hosted windows: it wraps the
- * screen's own {@code handleInput()} inside the view's run, where lwjgl's {@code Mouse} and {@code Keyboard} hold
- * the events of the view's window. A view that receives input handles them itself. A gated view's events end
- * here: a press asks to make the view's container the server's open one and is held until the view receives
- * input again; Escape and the inventory key close the view; the refresh key, or a press on the badge, refreshes
- * it.
+ * Input for a container that isn't open on the server is dropped. A press switches to the container, and is repeated
+ * after the switch.
  */
 @Lwjgl3Aware
 public final class GatedViewInput {
 
-    /** How far the pointer may have moved off the slots, in GUI pixels, for a held press to be made again. */
     private static final int POINTER_DRIFT = 2;
     private static final int NO_SLOT = -1;
 
-    /** A press on a gated view and where it was made, kept while the server switches to the view's container. */
-    private record HeldPress(ScreenView view, int button, int x, int y, int slotNumber) {}
+    private record HeldPress(ScreenPlace place, int button, int x, int y, int slotNumber) {}
 
     private final ServerContainerMultiplexer multiplexer;
     private final Minecraft mc = Minecraft.getMinecraft();
     private final KeyBinding refreshKey = new KeyBinding("key.offscreen.refresh", Keyboard.KEY_F6, "key.offscreen");
-    private @Nullable HeldPress held;
+    private @Nullable HeldPress heldPress;
 
     public GatedViewInput(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
@@ -46,110 +41,107 @@ public final class GatedViewInput {
         ClientRegistry.registerKeyBinding(refreshKey);
     }
 
-    /** {@code original} is the view's own {@code handleInput()}; a gated view never reaches it. */
-    public void handleInput(final ScreenView v, final Runnable original) {
-        if (v.receivesInput()) {
-            queueHeldPress(v);
+    public void handleInput(final ScreenPlace place, final Runnable original) {
+        if (place.receivesInput()) {
+            repeatHeldPress(place);
             original.run();
             return;
         }
 
-        // drained here, so nothing later (the game's own loops in the main window) sees a gated view's events
-        while (Mouse.next()) onGatedMouseEvent(v);
-        while (Keyboard.next()) {
-            if (Keyboard.getEventKeyState() && onGatedKey(v, Keyboard.getEventKey())) break;
+        // `Minecraft.runTick()` would handle the events that are left in the queue
+        final GuiScreen screen = place.screen();
+        while (Mouse.next()) {
+            onMouseEvent(place);
+            if (mc.currentScreen != screen) return;
         }
-    }
-
-    /** A press on the badge refreshes, any other requests activation and is held; nothing else does anything. */
-    private void onGatedMouseEvent(final ScreenView v) {
-        final int button = Mouse.getEventButton();
-        if (button < 0 || !Mouse.getEventButtonState()) return;
-
-        final GuiScreen s = v.screen();
-        final int x = guiX(s, Mouse.getEventX());
-        final int y = guiY(s, Mouse.getEventY());
-        final ServerContainer b = v.gatingContainer();
-        if (multiplexer.overlay.badgeContains(b, x, y) && !multiplexer.isDegraded()) refresh(b);
-        else requestActivation(new HeldPress(v, button, x, y, slotNumberAt(s, x, y)));
-    }
-
-    /** A key on a gated view; other keys do nothing, only a press activates. Returns true when the view closes. */
-    private boolean onGatedKey(final ScreenView v, final int key) {
-        final boolean close = key == Keyboard.KEY_ESCAPE || key == mc.gameSettings.keyBindInventory.getKeyCode();
-        if (close) multiplexer.routing()
-            .runAfterScope(() -> v.close(true));
-        else if (key == refreshKey.getKeyCode()) refresh(v.gatingContainer());
-        return close;
+        while (Keyboard.next()) {
+            onKeyEvent(place);
+            if (mc.currentScreen != screen) return;
+        }
     }
 
     /**
-     * The held press becomes the next mouse event of {@code v}, which then handles it like any other, along with
-     * the hooks mods patch into its input. lwjgl queues it where the pointer is now, and ModularUI2 clicks what is
-     * hovered, so it is only queued while the pointer is over the slot it was made on (off the slots: where it was
-     * made).
+     * Queues the press as a mouse event, so mods that patch the input handling get the press too. The event has the
+     * current pointer position, so a press is dropped when the pointer has left the slot.
      */
-    private void queueHeldPress(final ScreenView v) {
-        final HeldPress h = held;
-        if (h == null || !h.view.samePlace(v) || !v.isActiveView()) return;
-        held = null;
-
-        // what the mouse did while the view waited is dropped
+    private void repeatHeldPress(final ScreenPlace place) {
+        final HeldPress press = heldPress;
+        if (press == null || press.place != place || !place.isLive()) return;
+        heldPress = null;
+        // drop the events from before the switch
         while (Mouse.next()) continue;
-        final GuiScreen s = v.screen();
-        final int x = guiX(s, Mouse.getX());
-        final int y = guiY(s, Mouse.getY());
-        final int slot = slotNumberAt(s, x, y);
-        final boolean drifted = Math.abs(x - h.x) > POINTER_DRIFT || Math.abs(y - h.y) > POINTER_DRIFT;
-        if (slot != h.slotNumber || slot == NO_SLOT && drifted) return;
 
-        Mouse.addButtonEvent(h.button, true);
-        // the button came up while the view waited
-        if (!Mouse.isButtonDown(h.button)) Mouse.addButtonEvent(h.button, false);
+        final GuiScreen screen = place.screen();
+        final int x = guiX(screen, Mouse.getX());
+        final int y = guiY(screen, Mouse.getY());
+        final int slotNumber = slotNumberAt(screen, x, y);
+        final boolean hasMoved = Math.abs(x - press.x) > POINTER_DRIFT || Math.abs(y - press.y) > POINTER_DRIFT;
+        if (slotNumber != press.slotNumber || (slotNumber == NO_SLOT && hasMoved)) return;
+
+        Mouse.addButtonEvent(press.button, true);
+        if (!Mouse.isButtonDown(press.button)) Mouse.addButtonEvent(press.button, false);
     }
 
-    private int slotNumberAt(@Nullable final GuiScreen s, final int guiX, final int guiY) {
-        if (s instanceof GuiContainerAccessor gc && gc.offscreen$getSlotAtPosition(guiX, guiY) instanceof Slot slot) {
-            return slot.slotNumber;
-        }
-        return NO_SLOT;
-    }
-
-    /** lwjgl's pixel as a GUI position, converted as {@code GuiScreen.handleMouseInput} does. */
-    private int guiX(final GuiScreen s, final int pixelX) {
-        return pixelX * s.width / Math.max(1, mc.displayWidth);
-    }
-
-    private int guiY(final GuiScreen s, final int pixelY) {
-        return s.height - pixelY * s.height / Math.max(1, mc.displayHeight) - 1;
-    }
-
-    /** Switches to the view's container; the press is queued once that is the active container, dropped if not. */
-    private void requestActivation(final HeldPress press) {
+    private void onMouseEvent(final ScreenPlace place) {
+        final GuiScreen screen = place.screen();
+        final int x = guiX(screen, Mouse.getEventX());
+        final int y = guiY(screen, Mouse.getEventY());
+        final int button = Mouse.getEventButton();
+        final boolean isPress = button >= 0 && Mouse.getEventButtonState();
+        final ServerContainer c = place.gatingContainer();
+        final boolean isOnBadge = isPress && multiplexer.overlay.isOnBadge(c, x, y);
+        if (!isPress) return;
         if (multiplexer.isDegraded()) {
-            multiplexer.resetToPlayerInventory(); // the server state is unknown: a press retries the reset
+            multiplexer.reset();
+            return;
+        }
+        if (isOnBadge) {
+            refresh(c);
             return;
         }
 
-        final ServerContainer b = press.view.gatingContainer();
-        held = press;
-        final OverlayHint refused = multiplexer.switchTo(b, false, ok -> { if (!ok && held == press) held = null; });
-        b.showHint(refused);
-        if (refused != OverlayHint.NONE) held = null;
+        final HeldPress press = new HeldPress(place, button, x, y, slotNumberAt(screen, x, y));
+        heldPress = press;
+        multiplexer.switchTo(c, false, isReached -> { if (!isReached && heldPress == press) heldPress = null; });
     }
 
-    /** Refreshes the contents of {@code target} by a switch to {@code target} and back to the active container. */
-    private void refresh(final ServerContainer target) {
-        final ServerContainer before = multiplexer.activeContainer();
-        if (!multiplexer.isIdle() || target == before) return;
+    private void onKeyEvent(final ScreenPlace place) {
+        if (!Keyboard.getEventKeyState()) return;
+        final int key = Keyboard.getEventKey();
+        if (key == Keyboard.KEY_ESCAPE || key == mc.gameSettings.keyBindInventory.getKeyCode())
+            multiplexer.onCloseScreen(true);
+        else if (key == refreshKey.getKeyCode()) refresh(place.gatingContainer());
+    }
+
+    /**
+     * The server sends the contents of a container when the container opens, so a refresh is a switch to {@code c} and
+     * back.
+     */
+    private void refresh(final ServerContainer c) {
+        final ServerContainer before = multiplexer.active();
+        if (!multiplexer.isIdle() || c == before) return;
         if (!before.isReopenable()) {
-            target.showHint(OverlayHint.REFRESH_WOULD_LOSE);
+            c.showHint(OverlayHint.REFRESH_WOULD_LOSE);
             return;
         }
+        multiplexer.switchTo(
+            c,
+            false,
+            isReached -> {
+                if (isReached) multiplexer.runWhenIdle(() -> multiplexer.switchTo(before, false, isBack -> {}));
+            });
+    }
 
-        target.showHint(multiplexer.switchTo(target, false, ok -> {
-            // if the way back is refused, the target stays active and the other container paused
-            if (ok) multiplexer.whenIdle(() -> before.showHint(multiplexer.switchTo(before, false, back -> {})));
-        }));
+    private int slotNumberAt(@Nullable final GuiScreen screen, final int x, final int y) {
+        if (!(screen instanceof GuiContainerAccessor gc)) return NO_SLOT;
+        return gc.offscreen$getSlotAtPosition(x, y) instanceof Slot slot ? slot.slotNumber : NO_SLOT;
+    }
+
+    private int guiX(final GuiScreen screen, final int pixelX) {
+        return pixelX * screen.width / Math.max(1, mc.displayWidth);
+    }
+
+    private int guiY(final GuiScreen screen, final int pixelY) {
+        return screen.height - pixelY * screen.height / Math.max(1, mc.displayHeight) - 1;
     }
 }

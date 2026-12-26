@@ -21,7 +21,8 @@ import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 public abstract class Mui2ServerCloseMixin {
 
     @Inject(method = "executeClient", at = @At("RETURN"), remap = false)
-    private void offscreen$reconcile(final NetHandlerPlayClient handler, final CallbackInfoReturnable<IPacket> cir) {
-        ServerContainerMultiplexer.INSTANCE.requestReconcile();
+    private void offscreen$checkOpenContainer(final NetHandlerPlayClient handler,
+        final CallbackInfoReturnable<IPacket> cir) {
+        ServerContainerMultiplexer.INSTANCE.checkOpenContainer();
     }
 }

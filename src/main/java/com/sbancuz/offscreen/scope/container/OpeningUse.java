@@ -22,7 +22,7 @@ import net.minecraft.tileentity.TileEntity;
  * A world interaction that opened a container is a C08, a C02, or the C0B of the inventory key on a mount. When the
  * target is unchanged, the same packet opens the container again.
  */
-public final class OpeningUse implements ArrivalCause {
+public final class OpeningUse {
 
     private static final int FACE_IN_AIR = 255;
     private static final int NO_SLOT = -1;

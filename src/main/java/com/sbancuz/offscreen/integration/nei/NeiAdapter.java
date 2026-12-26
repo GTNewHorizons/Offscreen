@@ -32,7 +32,6 @@ public final class NeiAdapter implements ContainerAdapter {
         if (buf == null || buf.readableBytes() < 1) return PayloadEffect.UNKNOWN;
         final int base = buf.readerIndex();
         final int raw = buf.getUnsignedByte(base);
-        // a compressed body is not read: the conservative class applies
         final boolean readable = (raw & 0x80) == 0;
 
         return switch (raw & 0x7F) {

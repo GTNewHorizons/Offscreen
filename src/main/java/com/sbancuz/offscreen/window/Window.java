@@ -222,6 +222,7 @@ public final class Window {
                     s.resize(guiWidth, guiHeight);
                 }
                 s.draw(mc, mouseX, mouseY, partialTicks, now);
+                ServerContainerMultiplexer.INSTANCE.overlay.draw(screenStack, guiWidth, guiHeight);
             });
         } finally {
             renderer.endFrame(mc);
@@ -232,16 +233,13 @@ public final class Window {
         renderer.present(sdlPtr, sharedContext, pixelWidth, pixelHeight);
     }
 
-    /** The close button: every screen closes top-down as if the player closed it, then the window goes. */
     public void close() {
-        while (!screenStack.entries.isEmpty()) closeHosted(screenStack.top());
+        closeScreens();
         destroy();
     }
 
-    /** One entry and the ones above it close as if the player closed them; a container is told it lost its view. */
-    private void closeHosted(final HostedScreen<?> e) {
-        if (ServerContainerMultiplexer.INSTANCE.isInWorld()) e.close(true);
-        else screenStack.removeFrom(e);
+    private void closeScreens() {
+        while (!screenStack.entries.isEmpty()) screenStack.closeTop(true);
     }
 
     /**
@@ -251,13 +249,13 @@ public final class Window {
      */
     public boolean runInScope(final Consumer<HostUI> action) {
         if (!isOpen() || screenStack.entries.isEmpty()) return false;
-        screenStack.runScoped(s -> action.accept(s.ui()));
+        screenStack.runScoped(s -> action.accept(s.screen()));
         return true;
     }
 
     private boolean destroyIfEmptied() {
-        if (!screenStack.wasEmptied() || ServerContainerMultiplexer.INSTANCE.probes()
-            .mayOpenIn(this)) return false;
+        if (!screenStack.isEmptied() || ServerContainerMultiplexer.INSTANCE.checkpoints.mayOpenIn(screenStack))
+            return false;
         destroy();
         return true;
     }
@@ -359,7 +357,7 @@ public final class Window {
     }
 
     public void setUI(HostUI ui) {
-        if (!screenStack.entries.isEmpty()) closeHosted(screenStack.entries.get(0));
+        closeScreens();
         screenStack.pushUI(ui);
     }
 
@@ -370,14 +368,14 @@ public final class Window {
     /** Closes the top screen as if the player closed it. The last screen is not popped. */
     public boolean pop() {
         if (screenStack.entries.size() <= 1) return false;
-        closeHosted(screenStack.top());
+        screenStack.closeTop(true);
         return true;
     }
 
     public HostUI getCurrentUI() {
         if (screenStack.entries.isEmpty()) return null;
         return screenStack.top()
-            .ui();
+            .screen();
     }
 
     public int getScreenDepth() {
@@ -422,10 +420,10 @@ public final class Window {
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
         input.run(this::drainEvents);
         screenStack.runScoped(s -> {
-            if (s.receivesInput()) input.deliverListenerEvents();
+            if (screenStack.receivesInput()) input.deliverListenerEvents();
             else input.discardListenerEvents();
-            s.handleInput();
-            s.update();
+            ServerContainerMultiplexer.INSTANCE.gatedInput.handleInput(screenStack, s::handleInput);
+            if (screenStack.receivesInput()) s.update();
         });
     }
 }

@@ -3,7 +3,6 @@ package com.sbancuz.offscreen.config;
 import com.gtnewhorizon.gtnhlib.config.Config;
 import com.sbancuz.offscreen.Offscreen;
 
-/** Options of the container multiplexer. */
 @Config(modid = Offscreen.MODID, category = "containers")
 @Config.LangKey("offscreen.config.category.containers")
 public class ContainerProtocolConfig {
@@ -24,7 +23,7 @@ public class ContainerProtocolConfig {
     @Config.DefaultBoolean(true)
     public static boolean refill = true;
 
-    @Config.Comment("Client ticks without progress before a reset, used only when no barrier is available")
+    @Config.Comment("Client ticks without progress before a reset, used until the server has answered a barrier")
     @Config.DefaultInt(200)
     @Config.RangeInt(min = 20, max = 6000)
     public static int watchdogTicks = 200;

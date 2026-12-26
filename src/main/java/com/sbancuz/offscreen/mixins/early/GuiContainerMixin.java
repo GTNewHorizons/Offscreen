@@ -14,7 +14,6 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
-/** Runs a container's close logic only once, and hides the cursor stack where it does not belong. */
 @Mixin(GuiContainer.class)
 public abstract class GuiContainerMixin {
 
@@ -33,7 +32,7 @@ public abstract class GuiContainerMixin {
             value = "INVOKE",
             target = "Lnet/minecraft/entity/player/InventoryPlayer;getItemStack()Lnet/minecraft/item/ItemStack;"))
     private ItemStack offscreen$hideCursor(final InventoryPlayer inventory, final Operation<ItemStack> original) {
-        if (!ServerContainerMultiplexer.INSTANCE.overlay.cursorVisible((GuiContainer) (Object) this)) return null;
+        if (!ServerContainerMultiplexer.INSTANCE.overlay.drawsCursor((GuiContainer) (Object) this)) return null;
         return original.call(inventory);
     }
 }

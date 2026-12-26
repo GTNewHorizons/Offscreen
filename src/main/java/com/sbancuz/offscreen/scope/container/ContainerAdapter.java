@@ -30,13 +30,12 @@ import com.sbancuz.offscreen.config.ContainerProtocolConfig;
  */
 public interface ContainerAdapter {
 
-    /** What an outbound mod payload does on the server. */
     enum PayloadEffect {
         /** acts on the server's open container: only the active view may send it */
         ACTS_ON_OPEN_CONTAINER,
         /** makes the server open or switch a GUI: what opens goes to the view that sent it */
         OPENS_GUI,
-        /** makes the server close the open container: the client checks what is open afterwards */
+        /** may make the server close the open container: the client checks what is open afterwards */
         CLOSES_GUI,
         /** addressed by session, coordinates or entity, or without effect on the server slot */
         NEUTRAL,
@@ -46,11 +45,8 @@ public interface ContainerAdapter {
         UNKNOWN
     }
 
-    /** What closing the container on the server does to the stack in a slot. */
     enum SlotOnClose {
-        /** the server drops it at the player's feet */
         DROPS_ITEMS,
-        /** it survives: player, derived and persistent slots */
         KEEPS_ITEMS,
         /** no rule applies; {@code pinUnknownSlots} decides */
         UNKNOWN
@@ -58,7 +54,6 @@ public interface ContainerAdapter {
 
     ContainerAdapter VANILLA = screen -> true;
 
-    /** Whether this adapter handles the arriving or hosted screen. */
     boolean handles(GuiScreen screen);
 
     /** The player inventory index that {@code slot} stands for, or -1 for a slot of another inventory. */
@@ -67,7 +62,6 @@ public interface ContainerAdapter {
         return -1;
     }
 
-    /** The generic rules, in order: derived from the player inventory, dropping, persistent, configured. */
     default SlotOnClose slotOnClose(final Container clientContainer, final Slot slot) {
         if (slot instanceof SlotCrafting || slot instanceof SlotMerchantResult) return SlotOnClose.KEEPS_ITEMS;
         if (slot.inventory instanceof InventoryCraftResult) return SlotOnClose.KEEPS_ITEMS;
@@ -77,14 +71,12 @@ public interface ContainerAdapter {
         if (clientContainer instanceof ContainerRepair || clientContainer instanceof ContainerEnchantment)
             return SlotOnClose.DROPS_ITEMS;
 
-        // persistent: the stack lives in a tile entity or an entity
         if (slot.inventory instanceof TileEntity || slot.inventory instanceof Entity) return SlotOnClose.KEEPS_ITEMS;
         if (clientContainer instanceof ContainerChest || clientContainer instanceof ContainerHorseInventory)
             return SlotOnClose.KEEPS_ITEMS;
         return configuredSlotOnClose(clientContainer);
     }
 
-    /** {@code persistentContainers}: container classes whose non-player slots survive a close. */
     private SlotOnClose configuredSlotOnClose(final Container clientContainer) {
         final String name = clientContainer.getClass()
             .getName();
@@ -99,10 +91,6 @@ public interface ContainerAdapter {
         return SlotOnClose.UNKNOWN;
     }
 
-    /**
-     * Whether a class from {@code cls} up to, but not including, {@code stopAt} declares a method with one of
-     * {@code names}.
-     */
     default boolean declaresMethod(final Class<?> cls, final Class<?> stopAt, final String... names) {
         for (Class<?> c = cls; c != null && c != stopAt; c = c.getSuperclass()) {
             try {
@@ -117,28 +105,20 @@ public interface ContainerAdapter {
         return false;
     }
 
-    /**
-     * Whether the container class has close logic that can drop items.
-     */
     default boolean hasCloseLogic(final Container clientContainer) {
         return declaresMethod(clientContainer.getClass(), Container.class, "onContainerClosed", "func_75134_a");
     }
 
-    /** Classification of an outbound mod payload. */
     default PayloadEffect classifyPayload(final Packet packet) {
         return PayloadEffect.UNKNOWN;
     }
 
-    /**
-     * Closes the container on the server. {@code finalClose}: the server side
-     * will not be reopened (the container closes, or it cannot be reopened).
-     */
+    /** Closes the container on the server. {@code isFinal}: it won't be opened again. */
     default void closeOnServer(final ServerContainer container, final ServerContainerMultiplexer multiplexer,
-        final boolean finalClose) {
-        multiplexer.sendAsMultiplexer(new C0DPacketCloseWindow(container.windowId));
+        final boolean isFinal) {
+        multiplexer.send(new C0DPacketCloseWindow(container.windowId));
     }
 
-    /** Cleanup when a container closes for good. */
     default void onContainerClosed(final ServerContainer container) {}
 
     /** The screen moves to a hosted window: take it out of the main window without displayGuiScreen side effects. */

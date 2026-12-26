@@ -7,10 +7,10 @@ import java.util.function.Consumer;
 
 import javax.annotation.Nullable;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.inventory.Container;
 
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
@@ -21,217 +21,243 @@ import com.sbancuz.offscreen.integration.nei.NeiScope;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
+import com.sbancuz.offscreen.scope.ScreenScope;
+import com.sbancuz.offscreen.scope.container.Caller;
+import com.sbancuz.offscreen.scope.container.CallerScope;
 import com.sbancuz.offscreen.scope.container.ServerContainer;
-import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
-import com.sbancuz.offscreen.scope.container.ServerProbes;
-import com.sbancuz.offscreen.scope.container.routing.ViewScope;
 import com.sbancuz.offscreen.window.input.HostedInput;
 
 import me.eigenraven.lwjgl3ify.client.TextFieldHandler;
 
 /**
- * The screens of one hosted window, bottom to top: a screen its GUI opens is pushed over it, and closing it shows
- * the one below again. Every change to the stack is made here, and so is every run of an entry's code.
+ * A screen that a GUI opens in a hosted window goes on top of the stack. The screen below is shown again after the top
+ * one closes.
  */
-public final class HostedStack {
+public final class HostedStack extends ScreenPlace {
 
-    private final ServerContainerMultiplexer multiplexer = ServerContainerMultiplexer.INSTANCE;
     private final Window window;
     private final HostedInput input;
     private Scope nei = Scope.NOP;
     private final List<HostedScreen<?>> stack = new ArrayList<>();
-    /** The screens, bottom to top. Read-only: the stack changes through the methods here. */
+    /** Bottom to top. */
     public final List<HostedScreen<?>> entries = Collections.unmodifiableList(stack);
-
-    /** The last entry was removed: the window has nothing left to show. */
-    private boolean emptied;
+    private @Nullable GuiScreen runningScreen;
     private @Nullable GuiScreen lastRunScreen;
+    /** False for a window that hasn't had a screen yet. */
+    private boolean isEmptied;
 
-    /** {@code input} is the window's lwjgl input, live while any of its screens runs. */
     public HostedStack(final Window window, final HostedInput input) {
         this.window = window;
         this.input = input;
-        if (ModCompat.NEI.isLoaded()) {
-            nei = new NeiScope(this::resolveCurrentContainer, this::resolveMainWindowContainer);
-        }
-    }
-
-    private @Nullable GuiContainer resolveMainWindowContainer() {
-        return multiplexer.mainWindow.screen() instanceof GuiContainer gc ? gc : null;
-    }
-
-    /** The container screen of the entry whose code runs now, for NEI. */
-    private @Nullable GuiContainer resolveCurrentContainer() {
-        final GuiScreen running = multiplexer.routing()
-            .view()
-            .screen();
-        return running instanceof GuiContainer gc ? gc : null;
+        if (!ModCompat.NEI.isLoaded()) return;
+        nei = new NeiScope(
+            () -> runningScreen instanceof GuiContainer gc ? gc : null,
+            () -> Driver.INSTANCE.mainWindow.screen() instanceof GuiContainer gc ? gc : null);
     }
 
     public HostedScreen<?> top() {
         return stack.get(stack.size() - 1);
     }
 
-    public @Nullable HostedScreen<?> findEntry(final GuiScreen screen) {
-        for (final HostedScreen<?> hostedScreen : stack) {
-            if (hostedScreen.screen() == screen) return hostedScreen;
+    @Override
+    public @Nullable GuiScreen screen() {
+        return stack.isEmpty() ? null : top().getGuiScreen();
+    }
+
+    private int indexOf(final GuiScreen screen) {
+        for (int i = 0; i < stack.size(); i++) {
+            if (stack.get(i)
+                .getGuiScreen() == screen) return i;
+        }
+        return -1;
+    }
+
+    private @Nullable ServerContainer containerFrom(final int index) {
+        for (int i = index; i >= 0; i--) {
+            final GuiScreen screen = stack.get(i)
+                .getGuiScreen();
+            if (multiplexer.containerOf(screen) instanceof ServerContainer c) return c;
         }
         return null;
     }
 
-    /** The entry {@code entry} hangs on: the nearest container screen at or below it, else itself. */
-    public HostedScreen<?> boundBaseOf(final HostedScreen<?> entry) {
-        for (int i = stack.indexOf(entry); i >= 0; i--) {
-            final HostedScreen<?> e = stack.get(i);
-            if (multiplexer.containerOf(e.screen()) != null) return e;
+    @Override
+    public @Nullable ServerContainer gatingContainer() {
+        return containerFrom(stack.size() - 1);
+    }
+
+    @Override
+    public @Nullable GuiScreen screenOf(final ServerContainer c) {
+        for (final HostedScreen<?> hosted : stack) {
+            if (multiplexer.containerOf(hosted.getGuiScreen()) == c) return hosted.getGuiScreen();
         }
-        return entry;
+        return null;
     }
 
-    /** Whether the stack lost its last entry and got no new one since. */
-    public boolean wasEmptied() {
-        return emptied && stack.isEmpty();
+    public boolean isEmptied() {
+        return isEmptied && stack.isEmpty();
     }
 
-    /**
-     * Runs {@code action} on the top screen in its scopes, so that Minecraft's globals, lwjgl's input and the
-     * statics of other mods are that screen's, as they are the main window's for a main-window screen.
-     */
     public void runScoped(final Consumer<HostedScreen<?>> action) {
-        if (!stack.isEmpty()) runScoped(top(), true, action);
+        if (stack.isEmpty() || !multiplexer.isInWorld()) return;
+        final HostedScreen<?> hosted = top();
+        final CallerScope caller = new CallerScope(multiplexer, Caller.GUI, this);
+        final GuiScreen shown = runInScopes(hosted, caller, action);
+
+        if (!multiplexer.isInWorld()) return;
+        if (caller.mayOpenGui) multiplexer.checkpoints.send(null).place = this;
+        if (!stack.contains(hosted)) return;
+        final boolean isUnchanged = shown == hosted.getGuiScreen();
+        if (shown == null || (isUnchanged && caller.closedWithoutPacket)) closeTop(!caller.closedWithoutPacket);
+        else if (!isUnchanged) applyShown(shown);
     }
 
-    /**
-     * The scopes of a run, outermost first: the entry's view (who the code acts for), its screen (Minecraft's GUI
-     * globals), the window's (lwjgl input, NEI), the UI's own. Screen changes the entry's GUI asks for meanwhile are
-     * applied when the view's scope ends, unless {@code applyRequests} is false (layout, disposal). A run may start
-     * inside another one of the same window.
-     */
-    private void runScoped(final HostedScreen<?> entry, final boolean applyRequests,
+    private @Nullable GuiScreen runInScopes(final HostedScreen<?> hosted, final CallerScope caller,
         final Consumer<HostedScreen<?>> action) {
-        // hosted screens live in a world; between its unload and the windows closing nothing runs
-        if (!multiplexer.isInWorld()) return;
-        final ViewScope view = new ViewScope(multiplexer, entry, applyRequests);
+        final GuiScreen screen = hosted.getGuiScreen();
+        Container open = mc.thePlayer.inventoryContainer;
+        if (screen instanceof GuiContainer gc) open = gc.inventorySlots;
+        else if (containerFrom(stack.indexOf(hosted)) instanceof ServerContainer c) open = c.clientContainer;
+        final ScreenScope globals = new ScreenScope(
+            multiplexer.mainWindow,
+            screen,
+            open,
+            window.getPixelWidth(),
+            window.getPixelHeight());
+
+        final GuiScreen enclosing = runningScreen;
+        runningScreen = screen;
         try {
-            ScopePipeline.of(view, entry.screenScope(), input, nei, entry.scope())
+            ScopePipeline.of(caller, globals, input, nei, hosted.scope())
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
-                    if (lastRunScreen != entry.screen()) TextFieldHandler.resetTextInput();
-                    lastRunScreen = entry.screen();
-                    action.accept(entry);
+                    if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
+                    lastRunScreen = screen;
+                    action.accept(hosted);
                 });
         } catch (final Throwable t) {
             Offscreen.LOG.error("[Offscreen] scoped action failed", t);
+        } finally {
+            runningScreen = enclosing;
         }
+        return globals.screenAtEnd;
     }
 
-    public HostedScreen<?> pushUI(final HostUI ui) {
-        final HostedScreen<?> e = new HostedScreen<>(window, ui);
-        e.requestResize();
-        stack.add(e);
-        emptied = false;
-        return e;
+    private void applyShown(final GuiScreen shown) {
+        final int existing = indexOf(shown);
+        if (existing >= 0) {
+            change(true, () -> removeFrom(existing + 1));
+            return;
+        }
+
+        final ServerContainer replaced = gatingContainer();
+        final ServerContainer replacement = multiplexer.containerOf(shown);
+        change(false, () -> {
+            if (replaced != null && replacement != null && replaced != replacement) removeScreensOf(replaced);
+            pushScreen(shown);
+        });
     }
 
-    /** Pushes the entry for {@code s}; every screen has a host UI, vanilla's at least. */
-    public HostedScreen<?> pushScreen(final GuiScreen s) {
-        if (UIRegistry.resolve(s) instanceof HostUI ui) return pushUI(ui);
-        return pushUI(new VanillaUI(s));
+    public void pushUI(final HostUI ui) {
+        final HostedScreen<?> hosted = new HostedScreen<>(ui);
+        hosted.requestResize();
+        stack.add(hosted);
+        isEmptied = false;
     }
 
-    /** Pushes {@code s} and lays it out now: initGui must run before the packet handler writes the window id. */
-    public HostedScreen<?> pushNow(final GuiScreen s) {
-        final HostedScreen<?> e = pushScreen(s);
-        final ScaledResolution resolution = new ScaledResolution(
-            Minecraft.getMinecraft(),
-            window.getPixelWidth(),
-            window.getPixelHeight());
-        runScoped(e, false, entry -> entry.resize(resolution.getScaledWidth(), resolution.getScaledHeight()));
-        return e;
+    public void pushScreen(final GuiScreen screen) {
+        final HostUI ui = UIRegistry.resolve(screen);
+        pushUI(ui != null ? ui : new VanillaUI(screen));
     }
 
-    /**
-     * Removes {@code e} and everything above it, each as the player closing it would: its {@code onGuiClosed}
-     * inside its scopes, then disposal. Containers that lose their view this way are left to the caller.
-     */
-    public void removeFrom(final HostedScreen<?> e) {
-        while (stack.contains(e)) {
+    @Override
+    public boolean canShow() {
+        return window.isOpen();
+    }
+
+    @Override
+    public GuiScreen show(final GuiScreen incoming) {
+        pushScreen(incoming);
+        final ScaledResolution size = new ScaledResolution(mc, window.getPixelWidth(), window.getPixelHeight());
+        runInScopes(
+            top(),
+            new CallerScope(multiplexer, Caller.GUI, this),
+            hosted -> hosted.resize(size.getScaledWidth(), size.getScaledHeight()));
+        return incoming;
+    }
+
+    @Override
+    public void replaceContainerWith(final GuiScreen opened, @Nullable final ServerContainer reopened) {
+        final int index = indexOf(opened);
+        if (index < 0) return;
+        final HostedScreen<?> arrived = stack.remove(index);
+        ServerContainer replaced = reopened;
+        if (replaced == null) replaced = multiplexer.containerOf(screen());
+        if (replaced != null) removeScreensOf(replaced);
+
+        stack.add(arrived);
+        arrived.requestResize();
+        isEmptied = false;
+    }
+
+    @Override
+    public void removeScreensOf(final ServerContainer c) {
+        final GuiScreen screen = screenOf(c);
+        if (screen != null) removeFrom(indexOf(screen));
+    }
+
+    private void removeFrom(final int index) {
+        while (stack.size() > index) {
             final HostedScreen<?> closing = stack.remove(stack.size() - 1);
-            runScoped(
+            if (multiplexer.isInWorld()) runInScopes(
                 closing,
-                false,
-                s -> s.screen()
+                new CallerScope(multiplexer, Caller.GUI, this),
+                hosted -> hosted.getGuiScreen()
                     .onGuiClosed());
             closing.dispose();
         }
-
-        // an emptied window is destroyed by its owner on its next frame or tick
-        if (stack.isEmpty()) emptied = true;
+        if (stack.isEmpty()) isEmptied = true;
         else top().requestResize();
     }
 
-    /**
-     * Removes the top screen and the container screen under the top screen without closing them. Returns them bottom to
-     * top.
-     */
-    public List<HostedScreen<?>> takeTopPlace() {
-        final List<HostedScreen<?>> place = stack.subList(stack.indexOf(boundBaseOf(top())), stack.size());
-        final List<HostedScreen<?>> taken = new ArrayList<>(place);
-        place.clear();
+    @Override
+    public void closeTop(final boolean sendsPacket) {
+        change(sendsPacket, () -> removeFrom(stack.size() - 1));
+    }
+
+    @Override
+    public void onDisplayRequested(@Nullable final GuiScreen incoming, final Consumer<GuiScreen> vanilla) {
+        // `runScoped()` changes the stack when the GUI's code has returned
+        mc.currentScreen = incoming;
+    }
+
+    @Override
+    public void onCloseRequested(final boolean sendsPacket) {
+        mc.currentScreen = null;
+        final CallerScope caller = multiplexer.callerScope()
+            .screenScope();
+        caller.closedWithoutPacket |= !sendsPacket;
+    }
+
+    /** Removes the top screen without closing the screen. A covered container screen moves too. */
+    public List<HostedScreen<?>> takeTop() {
+        final ServerContainer gating = gatingContainer();
+        final GuiScreen base = gating == null ? screen() : screenOf(gating);
+        final List<HostedScreen<?>> top = stack.subList(indexOf(base), stack.size());
+        final List<HostedScreen<?>> taken = new ArrayList<>(top);
+        top.clear();
+        if (!stack.isEmpty()) top().requestResize();
         return taken;
     }
 
-    /** Undoes {@link #takeTopPlace}. */
     public void putBack(final List<HostedScreen<?>> taken) {
         stack.addAll(taken);
         top().requestResize();
     }
 
-    /**
-     * Pushes a GUI the server opened on top, also when {@code entry} has closed since. Once the new container is known,
-     * the GUI replaces {@code entry} if {@code entry} shows a container too.
-     */
-    public Runnable placeArrivalOver(final HostedScreen<?> entry, final GuiScreen s) {
-        if (!window.isOpen()) return Driver.INSTANCE.mainWindow.place(s);
-        final HostedScreen<?> arrived = pushNow(s);
-        if (multiplexer.containerOf(entry.screen()) == null) return ServerProbes.NOTHING;
-        return () -> {
-            if (!stack.contains(entry) || !stack.remove(arrived)) return;
-            removeFrom(entry);
-            stack.add(arrived);
-            arrived.requestResize();
-            emptied = false;
-        };
-    }
-
-    /**
-     * The GUI of {@code entry} displayed {@code incoming}: back to a screen of the stack, a child, or a replacement.
-     */
-    public void applyDisplayRequest(final HostedScreen<?> entry, final GuiScreen incoming) {
-        final HostedScreen<?> existing = findEntry(incoming);
-        if (existing != null) {
-            // back to a screen of this stack: the ones above it close
-            final int above = stack.indexOf(existing) + 1;
-            if (above < stack.size()) removeFrom(stack.get(above));
-            return;
-        }
-
-        final ServerContainer old = entry.gatingContainer();
-        final ServerContainer now = multiplexer.containerOf(incoming);
-        if (!stack.contains(entry) || old == null || now == null || now == old) {
-            pushScreen(incoming); // a child of the entry
-            return;
-        }
-
-        // the GUI replaced itself by one of another container (Baubles back to the inventory)
-        removeFrom(boundBaseOf(entry));
-        pushScreen(incoming);
-        multiplexer.viewClosed(old, false);
-    }
-
-    /** Drops every entry without closing it for the multiplexer (world unload, window destruction). */
+    /** Call when the world or the window is gone. The screens aren't closed. */
     public void disposeAll() {
-        while (!stack.isEmpty()) stack.remove(stack.size() - 1)
-            .dispose();
+        for (final HostedScreen<?> hosted : stack) hosted.dispose();
+        stack.clear();
     }
 }
