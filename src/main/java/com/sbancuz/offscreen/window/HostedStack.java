@@ -101,12 +101,30 @@ public final class HostedStack extends ScreenPlace {
         return isEmptied && stack.isEmpty();
     }
 
+    private record RunResult(@Nullable GuiScreen shown, boolean succeeded) {}
+
     public void runScoped(final Consumer<HostedScreen<?>> action) {
-        if (stack.isEmpty() || !multiplexer.isInWorld()) return;
+        runAndCheck(action);
+    }
+
+    /** Reports success only for an action that actually ran and completed. */
+    boolean runAndCheck(final Consumer<HostedScreen<?>> action) {
+        if (stack.isEmpty() || !multiplexer.isInWorld()) return false;
         final HostedScreen<?> hosted = top();
         final CallerScope caller = new CallerScope(multiplexer, Caller.GUI, this);
-        final GuiScreen shown = runInScopes(hosted, caller, action);
+        final RunResult result = runInScopes(hosted, caller, action);
+        try {
+            handleScreenChange(hosted, caller, result.shown());
+        } catch (final Throwable t) {
+            Offscreen.LOG.error("[Offscreen] screen-change handling failed", t);
+            window.observers.guiError(t);
+            return false;
+        }
+        return result.succeeded();
+    }
 
+    private void handleScreenChange(final HostedScreen<?> hosted, final CallerScope caller,
+        final @Nullable GuiScreen shown) {
         if (!multiplexer.isInWorld()) return;
         if (caller.mayOpenGui) multiplexer.checkpoints.send(null).place = this;
         if (!stack.contains(hosted)) return;
@@ -116,7 +134,7 @@ public final class HostedStack extends ScreenPlace {
         else if (!isUnchanged) applyShown(hosted, shown);
     }
 
-    private @Nullable GuiScreen runInScopes(final HostedScreen<?> hosted, final CallerScope caller,
+    private RunResult runInScopes(final HostedScreen<?> hosted, final CallerScope caller,
         final Consumer<HostedScreen<?>> action) {
         final GuiScreen screen = hosted.getGuiScreen();
         Container open = mc.thePlayer.inventoryContainer;
@@ -137,7 +155,7 @@ public final class HostedStack extends ScreenPlace {
         try {
             if (enclosingModScopes != null) enclosingModScopes.restore();
             multiplexer.mainWindow.enteredModScopes = modScopes;
-            ScopePipeline.of(caller, buttons, globals, input, modScopes)
+            ScopePipeline.of(caller, buttons, globals, input, modScopes, window.observers)
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
                     if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
@@ -146,13 +164,15 @@ public final class HostedStack extends ScreenPlace {
                 });
         } catch (final Throwable t) {
             Offscreen.LOG.error("[Offscreen] scoped action failed", t);
+            window.observers.guiError(t);
+            return new RunResult(globals.screenAtEnd, false);
         } finally {
             runningScreen = enclosing;
             multiplexer.mainWindow.enteredModScopes = enclosingModScopes;
             if (enclosingModScopes != null) enclosingModScopes.enter();
             disposeClosed();
         }
-        return globals.screenAtEnd;
+        return new RunResult(globals.screenAtEnd, true);
     }
 
     private void applyShown(final HostedScreen<?> hosted, final GuiScreen shown) {

@@ -175,8 +175,8 @@ public final class SdlGpuPresentPath implements PresentPath {
         staged = true;
         stagedWindow = window;
         stagedTexture = source.colorTexture();
-        stagedWidth = source.targetWidth();
-        stagedHeight = source.targetHeight();
+        stagedWidth = source.width();
+        stagedHeight = source.height();
     }
 
     @Override
