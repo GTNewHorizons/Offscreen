@@ -1,9 +1,12 @@
 package com.sbancuz.offscreen.window;
 
+import java.util.List;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 
 import com.sbancuz.offscreen.api.HostUI;
+import com.sbancuz.offscreen.scope.ButtonState;
 import com.sbancuz.offscreen.scope.Scope;
 
 import lombok.Getter;
@@ -18,6 +21,7 @@ public final class HostedScreen<T extends HostUI> {
 
     private final T screen;
     private final Minecraft mc;
+    public List<ButtonState> buttonStates = List.of();
 
     private int width = -1;
     private int height = -1;

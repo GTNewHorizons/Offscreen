@@ -22,6 +22,7 @@ import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.integration.chromatictooltips.TooltipScope;
 import com.sbancuz.offscreen.integration.nei.NeiScope;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
+import com.sbancuz.offscreen.scope.ButtonScope;
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
@@ -133,10 +134,12 @@ public final class HostedStack extends ScreenPlace {
             window.getPixelWidth(),
             window.getPixelHeight());
 
+        final ButtonScope buttons = new ButtonScope(hosted, multiplexer.mainWindow.lastScreens);
+
         final GuiScreen enclosing = runningScreen;
         runningScreen = screen;
         try {
-            ScopePipeline.of(caller, globals, input, nei, tooltip, hosted.scope())
+            ScopePipeline.of(caller, buttons, globals, input, nei, tooltip, hosted.scope())
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
                     if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
