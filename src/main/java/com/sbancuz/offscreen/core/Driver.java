@@ -7,9 +7,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import net.minecraft.client.Minecraft;
 
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 import com.sbancuz.offscreen.window.MainWindow;
 import com.sbancuz.offscreen.window.Window;
@@ -26,6 +28,7 @@ public class Driver {
     private final List<Window> closedWindows = new ArrayList<>();
     private final InputRouter router = new InputRouter(windows);
     public final MainWindow mainWindow = new MainWindow();
+    public final List<Supplier<Scope>> modScopes = new ArrayList<>();
 
     @SubscribeEvent
     public void onRenderTick(final TickEvent.RenderTickEvent event) {

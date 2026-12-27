@@ -5,13 +5,8 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraftforge.client.event.GuiScreenEvent.DrawScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
 
-import com.sbancuz.offscreen.scope.Scope;
-
+/** A hosted window calls {@link HostUI} to draw, update, and resize a screen. */
 public interface HostUI {
-
-    default Scope scope() {
-        return Scope.NOP;
-    }
 
     default void update() {}
 

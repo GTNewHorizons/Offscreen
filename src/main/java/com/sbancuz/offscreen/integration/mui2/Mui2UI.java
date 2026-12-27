@@ -7,8 +7,6 @@ import com.cleanroommc.modularui.screen.GuiContainerWrapper;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.screen.ModularScreen;
 import com.sbancuz.offscreen.api.HostUI;
-import com.sbancuz.offscreen.scope.MuiScope;
-import com.sbancuz.offscreen.scope.Scope;
 
 public class Mui2UI implements HostUI {
 
@@ -29,11 +27,6 @@ public class Mui2UI implements HostUI {
 
     protected final ModularScreen screen() {
         return screen;
-    }
-
-    @Override
-    public Scope scope() {
-        return new MuiScope(screen);
     }
 
     @Override

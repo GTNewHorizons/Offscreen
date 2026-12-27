@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
@@ -17,10 +18,7 @@ import net.minecraft.inventory.Container;
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
-import com.sbancuz.offscreen.compat.ModCompat;
 import com.sbancuz.offscreen.core.Driver;
-import com.sbancuz.offscreen.integration.chromatictooltips.TooltipScope;
-import com.sbancuz.offscreen.integration.nei.NeiScope;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
 import com.sbancuz.offscreen.scope.ButtonScope;
 import com.sbancuz.offscreen.scope.Scope;
@@ -41,8 +39,10 @@ public final class HostedStack extends ScreenPlace {
 
     private final Window window;
     private final HostedInput input;
-    private Scope nei = Scope.NOP;
-    private Scope tooltip = Scope.NOP;
+    private final Scope modScopes = ScopePipeline.of(
+        Driver.INSTANCE.modScopes.stream()
+            .map(Supplier::get)
+            .toArray(Scope[]::new));
     private final List<HostedScreen<?>> stack = new ArrayList<>();
     /** Bottom to top. */
     public final List<HostedScreen<?>> entries = Collections.unmodifiableList(stack);
@@ -56,11 +56,6 @@ public final class HostedStack extends ScreenPlace {
     public HostedStack(final Window window, final HostedInput input) {
         this.window = window;
         this.input = input;
-        if (ModCompat.CHROMATIC_TOOLTIPS.isLoaded()) tooltip = new TooltipScope();
-        if (!ModCompat.NEI.isLoaded()) return;
-        nei = new NeiScope(
-            () -> runningScreen instanceof GuiContainer gc ? gc : null,
-            () -> Driver.INSTANCE.mainWindow.screen() instanceof GuiContainer gc ? gc : null);
     }
 
     public HostedScreen<?> top() {
@@ -137,9 +132,12 @@ public final class HostedStack extends ScreenPlace {
         final ButtonScope buttons = new ButtonScope(hosted, multiplexer.mainWindow.lastScreens);
 
         final GuiScreen enclosing = runningScreen;
+        final Scope enclosingModScopes = multiplexer.mainWindow.enteredModScopes;
         runningScreen = screen;
         try {
-            ScopePipeline.of(caller, buttons, globals, input, nei, tooltip, hosted.scope())
+            if (enclosingModScopes != null) enclosingModScopes.restore();
+            multiplexer.mainWindow.enteredModScopes = modScopes;
+            ScopePipeline.of(caller, buttons, globals, input, modScopes)
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
                     if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
@@ -150,6 +148,8 @@ public final class HostedStack extends ScreenPlace {
             Offscreen.LOG.error("[Offscreen] scoped action failed", t);
         } finally {
             runningScreen = enclosing;
+            multiplexer.mainWindow.enteredModScopes = enclosingModScopes;
+            if (enclosingModScopes != null) enclosingModScopes.enter();
             disposeClosed();
         }
         return globals.screenAtEnd;

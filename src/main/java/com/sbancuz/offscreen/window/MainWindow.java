@@ -22,6 +22,7 @@ import org.lwjglx.input.Keyboard;
 import org.lwjglx.opengl.Display;
 
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScreenScope;
 import com.sbancuz.offscreen.scope.container.Caller;
 import com.sbancuz.offscreen.scope.container.CallerScope;
@@ -38,6 +39,8 @@ public final class MainWindow extends ScreenPlace {
 
     /** The outermost scope that replaced Minecraft's GUI globals, or null. */
     public @Nullable ScreenScope borrower;
+    /** The mod scopes of the hosted window whose code runs, or null. */
+    public @Nullable Scope enteredModScopes;
     /** The container screen under a screen without a container. */
     public @Nullable GuiScreen covered;
     /** The screen in any window that last moved the button. */

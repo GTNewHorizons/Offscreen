@@ -7,19 +7,6 @@ package com.sbancuz.offscreen.scope;
  */
 public interface Scope {
 
-    Scope NOP = new Scope() {
-
-        @Override
-        public void enter() {}
-
-        @Override
-        public void restore() {}
-    };
-
-    void enter();
-
-    void restore();
-
     default void run(final Runnable body) {
         enter();
         try {
@@ -28,4 +15,8 @@ public interface Scope {
             restore();
         }
     }
+
+    void enter();
+
+    void restore();
 }

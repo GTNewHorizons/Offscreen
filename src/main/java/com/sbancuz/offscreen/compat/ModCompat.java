@@ -1,23 +1,41 @@
 package com.sbancuz.offscreen.compat;
 
+import com.sbancuz.offscreen.core.Driver;
+import com.sbancuz.offscreen.integration.chromatictooltips.TooltipScope;
+import com.sbancuz.offscreen.integration.mui2.Mui2Adapter;
+import com.sbancuz.offscreen.integration.mui2.MuiScope;
+import com.sbancuz.offscreen.integration.nei.NeiAdapter;
+import com.sbancuz.offscreen.integration.nei.NeiScope;
+import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
+
 import cpw.mods.fml.common.Loader;
 
-/**
- * Single place for optional-mod presence checks. Results are cached after the
- * first lookup so mod initialization never pays for repeated
- * {@link Loader#isModLoaded} calls and never hardcodes class names.
- */
 public enum ModCompat {
 
-    CHROMATIC_TOOLTIPS("chromatictooltips"),
-    MODULAR_UI2("modularui2"),
-    NEI("NotEnoughItems");
+    NEI("NotEnoughItems", () -> {
+        ServerContainerMultiplexer.INSTANCE.registerAdapter(NeiAdapter.INSTANCE);
+        Driver.INSTANCE.modScopes.add(NeiScope::new);
+    }),
+    CHROMATIC_TOOLTIPS("chromatictooltips", () -> Driver.INSTANCE.modScopes.add(TooltipScope::new)),
+    MODULAR_UI2("modularui2", () -> {
+        Mui2Compat.registerClient();
+        ServerContainerMultiplexer.INSTANCE.registerAdapter(Mui2Adapter.INSTANCE);
+        Driver.INSTANCE.modScopes.add(MuiScope::new);
+    });
 
     private final String modId;
+    private final Runnable clientIntegration;
     private volatile Boolean loaded;
 
-    private ModCompat(final String modId) {
+    ModCompat(final String modId, final Runnable clientIntegration) {
         this.modId = modId;
+        this.clientIntegration = clientIntegration;
+    }
+
+    public static void registerClient() {
+        for (final ModCompat mod : values()) {
+            if (mod.isLoaded()) mod.clientIntegration.run();
+        }
     }
 
     public String modId() {

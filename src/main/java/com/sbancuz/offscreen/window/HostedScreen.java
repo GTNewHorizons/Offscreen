@@ -7,7 +7,6 @@ import net.minecraft.client.gui.GuiScreen;
 
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.scope.ButtonState;
-import com.sbancuz.offscreen.scope.Scope;
 
 import lombok.Getter;
 
@@ -36,10 +35,6 @@ public final class HostedScreen<T extends HostUI> {
 
     public T screen() {
         return screen;
-    }
-
-    public Scope scope() {
-        return screen.scope();
     }
 
     public GuiScreen getGuiScreen() {

@@ -1,6 +1,5 @@
 package com.sbancuz.offscreen.integration.nei;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -9,7 +8,6 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
@@ -20,6 +18,7 @@ import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.ItemStack;
 
 import com.sbancuz.offscreen.Offscreen;
+import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.mixins.late.BookmarkPanelAccessor;
 import com.sbancuz.offscreen.mixins.late.ItemPanelsAccessor;
 import com.sbancuz.offscreen.mixins.late.LayoutManagerAccessor;
@@ -50,36 +49,11 @@ import lombok.NoArgsConstructor;
 
 public final class NeiScope implements Scope {
 
-    private static final Field managerField;
-    private static final Map<SearchField, NeiScope> searchFieldScopes = Collections
+    private static final Map<SearchField, NeiScope> SEARCH_FIELD_SCOPES = Collections
         .synchronizedMap(new WeakHashMap<>());
-    private static final Ctx MAIN_WINDOW = new Ctx();
-    /** Null while NEI has the panels of the main window. */
-    private static @Nullable NeiScope live;
 
-    static {
-        try {
-            managerField = GuiContainer.class.getDeclaredField("manager");
-            managerField.setAccessible(true);
-        } catch (NoSuchFieldException e) {
-            throw new RuntimeException("NEI manager field not found", e);
-        }
-    }
-
-    public static @Nullable GuiContainerManager getManager(final GuiContainer container) {
-        try {
-            return (GuiContainerManager) managerField.get(container);
-        } catch (final IllegalAccessException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    private final Supplier<GuiContainer> containerSupplier;
-    private final Supplier<GuiContainer> mainWindowContainer;
     private final Ctx own = new Ctx();
-    private @Nullable GuiContainer container;
-    /** The scopes before the runs that haven't returned. */
-    private final List<Enclosing> enclosing = new ArrayList<>();
+    private Ctx mainWindow;
     /**
      * Filters the items for this window's search off the game thread, as NEI's own {@code ItemList.updateFilter} does
      * for the main window; a change while it runs restarts it. The result waits in {@link #filteredItems} for the next
@@ -107,10 +81,7 @@ public final class NeiScope implements Scope {
     };
     private final AtomicReference<ArrayList<ItemStack>> filteredItems = new AtomicReference<>();
 
-    public NeiScope(final Supplier<GuiContainer> containerSupplier, final Supplier<GuiContainer> mainWindowContainer) {
-        this.containerSupplier = containerSupplier;
-        this.mainWindowContainer = mainWindowContainer;
-
+    public NeiScope() {
         final Ctx saved = new Ctx();
         saved.capture();
 
@@ -136,7 +107,7 @@ public final class NeiScope implements Scope {
 
         saved.apply();
 
-        searchFieldScopes.put(own.searchField, this);
+        SEARCH_FIELD_SCOPES.put(own.searchField, this);
         filterTask.restart();
 
         ItemsLoadedCallback loadCallback = filterTask::restart;
@@ -145,8 +116,11 @@ public final class NeiScope implements Scope {
 
     @Override
     public void enter() {
-        enclosing.add(new Enclosing(live, live == null ? null : live.container));
-        switchTo(this);
+        mainWindow = new Ctx();
+        mainWindow.capture();
+        mainWindow.captureViewState();
+        own.apply();
+        own.applyViewState();
         LayoutManager.bookmarkPanel.update();
 
         final ArrayList<ItemStack> filtered = filteredItems.getAndSet(null);
@@ -155,35 +129,19 @@ public final class NeiScope implements Scope {
                 .setItems(filtered);
             own.itemPanel.realItems = filtered;
         }
-        showPanelsOn(containerSupplier.get());
+        NEIController.manager = null;
+        final GuiScreen screen = Minecraft.getMinecraft().currentScreen;
+        if (screen instanceof GuiContainer container) NEIController.manager = GuiContainerManager.getManager(container);
+        layOut(screen);
 
         if (!LayoutManager.itemsLoaded) {
             ItemList.loadItems.restart();
         }
     }
 
-    private void switchTo(@Nullable final NeiScope next) {
-        if (next == live) return;
-        final Ctx previous = live == null ? MAIN_WINDOW : live.own;
-        final Ctx loaded = next == null ? MAIN_WINDOW : next.own;
-        live = next;
-
-        previous.capture();
-        previous.captureViewState();
-        loaded.apply();
-        loaded.applyViewState();
-        if (next == null) MAIN_WINDOW.clear();
-    }
-
-    private void showPanelsOn(@Nullable final GuiContainer shown) {
-        container = shown;
-        NEIController.manager = shown == null ? null : getManager(shown);
-        layOut(shown);
-    }
-
-    private void layOut(@Nullable final GuiContainer container) {
+    private void layOut(@Nullable final GuiScreen screen) {
         // the manager is null until `setWorldAndResolution()`. `LayoutManager.layout()` throws before that call
-        if (container == null || getManager(container) == null) return;
+        if (!(screen instanceof GuiContainer container) || GuiContainerManager.getManager(container) == null) return;
 
         final Minecraft mc = Minecraft.getMinecraft();
         final GuiScreen current = mc.currentScreen;
@@ -197,27 +155,26 @@ public final class NeiScope implements Scope {
 
     @Override
     public void restore() {
-        final Enclosing outside = enclosing.remove(enclosing.size() - 1);
-        switchTo(outside.scope);
-        container = null;
+        own.capture();
+        own.captureViewState();
+        mainWindow.apply();
+        mainWindow.applyViewState();
+        mainWindow = null;
 
         // the bookmark panels share a grid, and the slot highlight uses the grid before the next `renderObjects()`
-        if (outside.scope == null) layOut(mainWindowContainer.get());
-        else outside.scope.showPanelsOn(outside.container);
+        layOut(Driver.INSTANCE.mainWindow.screen());
     }
 
     public static boolean isOffscreenSearchField(SearchField field) {
-        return searchFieldScopes.containsKey(field);
+        return SEARCH_FIELD_SCOPES.containsKey(field);
     }
 
     public static void onOffscreenSearchChanged(SearchField field) {
-        final NeiScope scope = searchFieldScopes.get(field);
+        final NeiScope scope = SEARCH_FIELD_SCOPES.get(field);
         if (scope != null) {
             scope.filterTask.restart();
         }
     }
-
-    private record Enclosing(@Nullable NeiScope scope, @Nullable GuiContainer container) {}
 
     private static final class InertItemZoom extends ItemZoom {
 
@@ -240,8 +197,6 @@ public final class NeiScope implements Scope {
 
     @NoArgsConstructor
     private static final class Ctx {
-
-        private static final Ctx NULL_CTX = new Ctx();
 
         private ItemPanel itemPanel;
         private BookmarkPanel bookmarkPanel;
@@ -343,33 +298,6 @@ public final class NeiScope implements Scope {
             LayoutManager.setInputFocused(this.inputFocused);
             LayoutManagerAccessor.setDrawWidgets(this.drawWidgets);
             LayoutManagerAccessor.setControlWidgets(this.controlWidgets);
-        }
-
-        public void clear() {
-            swap(NULL_CTX);
-        }
-
-        public void swap(Ctx other) {
-            this.itemPanel = other.itemPanel;
-            this.bookmarkPanel = other.bookmarkPanel;
-            this.dropDown = other.dropDown;
-            this.searchField = other.searchField;
-            this.itemZoom = other.itemZoom;
-            this.options = other.options;
-            this.bookmarksButton = other.bookmarksButton;
-            this.more = other.more;
-            this.less = other.less;
-            this.quantity = other.quantity;
-            this.delete = other.delete;
-            this.gamemode = other.gamemode;
-            this.rain = other.rain;
-            this.magnet = other.magnet;
-            this.heal = other.heal;
-            this.timeButtons = other.timeButtons;
-            this.manager = other.manager;
-            this.inputFocused = other.inputFocused;
-            this.drawWidgets = other.drawWidgets;
-            this.controlWidgets = other.controlWidgets;
         }
     }
 }
