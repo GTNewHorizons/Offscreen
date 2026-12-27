@@ -27,7 +27,7 @@ public interface HostUI {
      * as in the main window, along with the hooks mods patch into it.
      */
     default void handleInput() {
-        if (getGuiScreen().width < 0) return;
+        if (getGuiScreen().width <= 0) return;
         getGuiScreen().handleInput();
     }
 }

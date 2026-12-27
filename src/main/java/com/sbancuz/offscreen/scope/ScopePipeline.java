@@ -28,7 +28,7 @@ public final class ScopePipeline implements Scope {
             }
             enteredCount = scopes.length;
         } catch (final Throwable enterFailure) {
-            enteredCount = i;
+            enteredCount = i + 1;
             unwind(enterFailure);
             throw (enterFailure instanceof RuntimeException) ? (RuntimeException) enterFailure
                 : new RuntimeException(enterFailure);

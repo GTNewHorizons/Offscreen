@@ -7,6 +7,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Queue;
 import java.util.function.LongSupplier;
 
@@ -52,25 +54,26 @@ public final class HostedInput implements Scope {
     private static final @Nullable Field[] FIELDS = resolveFields();
     private static final int TEXT_INPUT_DEPTH = MOUSE_FIELD_NAMES.length;
 
+    private static final HostedInput MAIN_WINDOW = new HostedInput(Display::getWindow);
     /** Null while the input of the main window is live. */
     private static @Nullable HostedInput live;
 
     /** Returns 0 when the window is closed. */
     private final LongSupplier sdlWindow;
-    private final Object[] windowState = FIELDS == null ? null : emptyState();
-    private final Object[] outerState = new Object[windowState == null ? 0 : windowState.length];
+    /** {@link #switchTo} updates the array when another input becomes live. */
+    private final Object[] storedState = FIELDS == null ? null : emptyState();
     private final KeyEventQueue windowKeys = new KeyEventQueue();
-    private Queue<Keyboard.KeyEvent> outerKeys;
-    private ByteBuffer outerKeyStates;
-    private String windowText = "", outerText = "";
+    private Queue<Keyboard.KeyEvent> storedKeys = windowKeys;
+    private ByteBuffer storedKeyStates = windowKeys.keyStates;
+    private String storedText = "";
     private boolean isMainTextInputActive;
-    private @Nullable HostedInput outer;
+    /** The live inputs before the runs that haven't returned. Null stands for the main window. */
+    private final List<HostedInput> enclosing = new ArrayList<>();
 
     /** {@link InputEvents} calls {@code currentScreen}, so the events wait until the hosted screen is current. */
     private final Queue<Runnable> listenerEvents = new ArrayDeque<>();
 
     private int heldButtons;
-    private int depth;
 
     public HostedInput(final LongSupplier sdlWindow) {
         this.sdlWindow = sdlWindow;
@@ -210,35 +213,37 @@ public final class HostedInput implements Scope {
 
     @Override
     public void enter() {
-        if (depth++ > 0) return;
-        outer = live;
-        live = this;
-        isMainTextInputActive = SDLKeyboard.SDL_TextInputActive(Display.getWindow());
-
-        outerKeys = Keyboard.eventQueue;
-        Keyboard.eventQueue = windowKeys;
-        outerKeyStates = Keyboard.sdlKeyPressedArray;
-        Keyboard.sdlKeyPressedArray = windowKeys.keyStates;
-        outerText = replaceTypedText(windowText);
-        exchangeState(outerState, windowState);
+        if (enclosing.isEmpty()) isMainTextInputActive = SDLKeyboard.SDL_TextInputActive(Display.getWindow());
+        enclosing.add(live);
+        switchTo(this);
     }
 
     @Override
     public void restore() {
-        if (--depth > 0) return;
-        live = outer;
-        outer = null;
-
-        Keyboard.eventQueue = outerKeys;
-        outerKeys = null;
-        Keyboard.sdlKeyPressedArray = outerKeyStates;
-        windowText = replaceTypedText(outerText);
-        exchangeState(windowState, outerState);
+        switchTo(enclosing.remove(enclosing.size() - 1));
+        if (live == this) return;
 
         // `TextFieldHandler` starts and stops the text input of the main window for the fields of each window
         setTextInputActive(Display.getWindow(), isMainTextInputActive);
         final long window = sdlWindow.getAsLong();
-        if (window != 0L && FIELDS != null) setTextInputActive(window, (int) windowState[TEXT_INPUT_DEPTH] > 0);
+        if (window != 0L && FIELDS != null) setTextInputActive(window, (int) storedState[TEXT_INPUT_DEPTH] > 0);
+    }
+
+    private void switchTo(@Nullable final HostedInput next) {
+        if (next == live) return;
+        final HostedInput previous = live == null ? MAIN_WINDOW : live;
+        final HostedInput loaded = next == null ? MAIN_WINDOW : next;
+        live = next;
+
+        previous.storedKeys = Keyboard.eventQueue;
+        Keyboard.eventQueue = loaded.storedKeys;
+        previous.storedKeyStates = Keyboard.sdlKeyPressedArray;
+        Keyboard.sdlKeyPressedArray = loaded.storedKeyStates;
+
+        previous.storedText = TextFieldHandler.textBuffer.toString();
+        TextFieldHandler.textBuffer.setLength(0);
+        TextFieldHandler.textBuffer.append(loaded.storedText);
+        exchangeState(previous.storedState, loaded.storedState);
     }
 
     private void setTextInputActive(final long window, final boolean isActive) {
@@ -247,13 +252,6 @@ public final class HostedInput implements Scope {
             if (isActive) SDLKeyboard.SDL_StartTextInput(window);
             else SDLKeyboard.SDL_StopTextInput(window);
         });
-    }
-
-    private String replaceTypedText(final String text) {
-        final String replaced = TextFieldHandler.textBuffer.toString();
-        TextFieldHandler.textBuffer.setLength(0);
-        TextFieldHandler.textBuffer.append(text);
-        return replaced;
     }
 
     @SneakyThrows(IllegalAccessException.class)

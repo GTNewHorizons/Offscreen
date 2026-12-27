@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.util.MathHelper;
 
@@ -81,6 +82,7 @@ public final class Window {
     /** The pointer in GUI coordinates, -1 before it entered the window. */
     private int mouseX = -1, mouseY = -1;
     private boolean closeRequested, moveRequested;
+    private boolean isDestroyPending;
 
     public Window(final String title) {
         this.title = title;
@@ -152,7 +154,7 @@ public final class Window {
     }
 
     public boolean isOpen() {
-        return sdlPtr != 0L;
+        return sdlPtr != 0L && !isDestroyPending;
     }
 
     private void abandonCreation() {
@@ -166,8 +168,12 @@ public final class Window {
         restoreMcContext();
     }
 
+    /** The window and the framebuffer have to exist until the code of a running screen returns. */
     public void destroy() {
         if (sdlPtr == 0L) return;
+        isDestroyPending = screenStack.isRunning();
+        if (isDestroyPending) return;
+
         focusState = false;
         MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_HideWindow(sdlPtr); });
         restoreMcContext();
@@ -180,7 +186,7 @@ public final class Window {
     }
 
     public void onFrameSubmitted() {
-        if (isOpen()) presentPath.onFrameSubmitted();
+        if (sdlPtr != 0L) presentPath.onFrameSubmitted();
     }
 
     /** Call at the end of a frame. */
@@ -198,7 +204,7 @@ public final class Window {
     }
 
     public void awaitPresentation() {
-        if (isOpen()) presentPath.awaitPresentation();
+        if (sdlPtr != 0L) presentPath.awaitPresentation();
     }
 
     public static String sdlError() {
@@ -216,7 +222,8 @@ public final class Window {
     }
 
     public void tryRenderFrame() {
-        if (!isOpen() || destroyIfEmptied()) return;
+        destroyIfDue();
+        if (!isOpen()) return;
         final WindowState state = windowState;
         if (!state.isVisible()) return;
 
@@ -263,6 +270,7 @@ public final class Window {
                 if (s.needsResize(guiWidth, guiHeight)) {
                     s.resize(guiWidth, guiHeight);
                 }
+                if (s.isReplacedOnInit()) return;
                 s.draw(mc, mouseX, mouseY, partialTicks, now);
                 ServerContainerMultiplexer.INSTANCE.overlay.draw(screenStack, guiWidth, guiHeight);
             });
@@ -312,11 +320,10 @@ public final class Window {
         return true;
     }
 
-    private boolean destroyIfEmptied() {
-        if (!screenStack.isEmptied() || ServerContainerMultiplexer.INSTANCE.checkpoints.mayOpenIn(screenStack))
-            return false;
-        destroy();
-        return true;
+    private void destroyIfDue() {
+        final boolean isUnused = screenStack.isEmptied()
+            && !ServerContainerMultiplexer.INSTANCE.checkpoints.mayOpenIn(screenStack);
+        if (isDestroyPending || isUnused) destroy();
     }
 
     /** Whether the window has keyboard focus. */
@@ -458,14 +465,17 @@ public final class Window {
      * lists scroll this way) gets the events that arrive between ticks.
      */
     public void update() {
-        if (!isOpen() || destroyIfEmptied() || screenStack.entries.isEmpty()) return;
+        destroyIfDue();
+        if (!isOpen() || screenStack.entries.isEmpty()) return;
         // lwjgl3ify pumps SDL at the end of the frame, so this tick sees the window's events as the main one sees its
         if (!pollInput()) return;
         screenStack.runScoped(s -> {
             if (screenStack.receivesInput()) input.deliverListenerEvents();
             else input.discardListenerEvents();
             ServerContainerMultiplexer.INSTANCE.gatedInput.handleInput(screenStack, s::handleInput);
-            if (screenStack.receivesInput()) s.update();
+            final GuiScreen screen = s.getGuiScreen();
+            final boolean isShown = Minecraft.getMinecraft().currentScreen == screen && screenStack.screen() == screen;
+            if (isShown && screenStack.receivesInput()) s.update();
         });
     }
 
