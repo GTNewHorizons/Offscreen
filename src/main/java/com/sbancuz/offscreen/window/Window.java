@@ -188,12 +188,13 @@ public final class Window {
         if (isDestroyPending) return;
 
         focusState = false;
-        MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_HideWindow(sdlPtr); });
+        final long window = sdlPtr;
+        MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_HideWindow(window); });
         restoreMcContext();
         presentPath.awaitPresentation();
         renderer.resetGLContext();
         Driver.INSTANCE.removeWindow(this);
-        closedSdlPtr = sdlPtr;
+        closedSdlPtr = window;
         sdlPtr = 0L;
         try {
             screenStack.disposeAll();
@@ -211,9 +212,10 @@ public final class Window {
         // detach() on Metal reads SDL's submitted command buffers without a lock. An upload that Angelica submits from
         // another thread during a frame can race with the read. Before a frame ends, Angelica submits the uploads of
         // the render thread
+        final long window = closedSdlPtr;
         MainThreadExec.runOnMainThread(() -> {
-            presentPath.detach(closedSdlPtr);
-            SDLVideo.SDL_DestroyWindow(closedSdlPtr);
+            presentPath.detach(window);
+            SDLVideo.SDL_DestroyWindow(window);
         });
         closedSdlPtr = 0L;
         restoreMcContext();

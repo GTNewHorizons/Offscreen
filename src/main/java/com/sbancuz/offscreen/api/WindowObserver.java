@@ -20,17 +20,16 @@ public interface WindowObserver extends Scope {
 
     /**
      * The screen handled all input that reached the window before this client tick. Drawing can record input earlier,
-     * but the screen handles it only here. Not called if the tick threw, see {@link #onGuiError}.
+     * but the screen handles it only here. Skipped when the screen is gated or the tick failed.
      */
     default void onInputHandled() {}
 
     /**
-     * The screen is drawn, but not yet presented. Use {@link WindowFrame#readPixels} to get its contents.
+     * Called after a successful draw, before presentation. Use {@link WindowFrame#readPixels} to get its contents.
      * <p>
      * The frame's framebuffer is bound in Minecraft's context with every present path. Restore any GL state you change.
      * <p>
-     * This runs on the render thread in every frame of the window, so slow work here directly lowers the frame rate of
-     * the whole game.
+     * This runs on the render thread. Slow work here directly lowers the frame rate of the whole game.
      */
     default void onFrameReady(final WindowFrame frame) {}
 

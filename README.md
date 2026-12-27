@@ -69,7 +69,7 @@ window.addObserver(new WindowObserver() {
 
 - `enter` and `restore` surround every action of the hosted screen.
 - `onInputHandled` runs after the screen handled the input of a client tick. A drawn frame doesn't mean that.
-- `onFrameReady` runs after the window is drawn, before it is presented. `readPixels()` returns the frame as ARGB pixels from the top left, with both OpenGL and SDL GPU. It waits for the GPU, so don't call it every frame.
+- `onFrameReady` runs only after a successful draw, before presentation. `readPixels()` returns the frame as ARGB pixels from the top left, with both OpenGL and SDL GPU. It waits for the GPU, so don't call it every frame.
 - `onGuiError` receives the errors that Offscreen catches from the screen.
 - `onClosed` runs once the window is destroyed.
 

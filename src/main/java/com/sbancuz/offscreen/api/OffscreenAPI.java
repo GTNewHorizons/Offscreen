@@ -27,7 +27,10 @@ public final class OffscreenAPI {
         final HostUI ui = factory.create(screen);
         if (ui == null) return null;
         final Window w = new Window(screen.toString());
-        if (!w.isOpen()) return null;
+        if (!w.isOpen()) {
+            ui.dispose();
+            return null;
+        }
         w.setUI(ui);
         return w;
     }

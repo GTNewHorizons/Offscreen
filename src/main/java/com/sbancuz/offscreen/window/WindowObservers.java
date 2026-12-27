@@ -1,8 +1,6 @@
 package com.sbancuz.offscreen.window;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -16,8 +14,8 @@ import com.sbancuz.offscreen.scope.Scope;
 public final class WindowObservers implements Scope {
 
     private final List<WindowObserver> observers = new CopyOnWriteArrayList<>();
-    /** The observers to restore for each nested run, even if they are removed during it. */
-    private final Deque<List<WindowObserver>> entered = new ArrayDeque<>();
+    /** A null marks the start of each nested run. Only observers that entered successfully need restoring. */
+    private final List<WindowObserver> entered = new ArrayList<>();
 
     public void add(final WindowObserver observer) {
         observers.add(observer);
@@ -33,19 +31,22 @@ public final class WindowObservers implements Scope {
 
     @Override
     public void enter() {
-        final List<WindowObserver> run = new ArrayList<>(observers.size());
-        entered.push(run);
-        notifyObservers(observer -> {
-            observer.enter();
-            run.add(observer);
-        });
+        entered.add(null);
+        for (final WindowObserver observer : observers) {
+            try {
+                observer.enter();
+                entered.add(observer);
+            } catch (final Throwable t) {
+                Offscreen.LOG.error("[Offscreen] window observer failed", t);
+            }
+        }
     }
 
     @Override
     public void restore() {
-        final List<WindowObserver> run = entered.pop();
-        for (int i = run.size() - 1; i >= 0; i--) {
-            notifyObserver(run.get(i), WindowObserver::restore);
+        WindowObserver observer;
+        while ((observer = entered.remove(entered.size() - 1)) != null) {
+            notifyObserver(observer, WindowObserver::restore);
         }
     }
 
