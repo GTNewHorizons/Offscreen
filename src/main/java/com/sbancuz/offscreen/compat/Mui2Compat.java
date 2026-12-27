@@ -12,13 +12,11 @@ import com.cleanroommc.modularui.screen.ModularScreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.OffscreenAPI;
 import com.sbancuz.offscreen.api.UIRegistry;
-import com.sbancuz.offscreen.integration.mui2.Mui2Adapter;
 import com.sbancuz.offscreen.integration.mui2.Mui2UI;
 import com.sbancuz.offscreen.integration.mui2.SyncedMui2UI;
 import com.sbancuz.offscreen.integration.mui2.TestMui2ScreenNoNEI;
 import com.sbancuz.offscreen.integration.mui2.TestMui2ScreenWithNEI;
 import com.sbancuz.offscreen.integration.mui2.TestSyncedGui;
-import com.sbancuz.offscreen.scope.container.ServerContainerMultiplexer;
 
 import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.relauncher.Side;
@@ -48,7 +46,6 @@ public final class Mui2Compat {
         // Server arrivals and moves hand over the wrapper GuiScreen, not the ModularScreen.
         UIRegistry.register(GuiContainerWrapper.class, screen -> hostFor(((IMuiScreen) screen).getScreen()));
         UIRegistry.register(GuiScreenWrapper.class, screen -> hostFor(((IMuiScreen) screen).getScreen()));
-        ServerContainerMultiplexer.INSTANCE.registerAdapter(Mui2Adapter.INSTANCE);
     }
 
     @SideOnly(Side.CLIENT)

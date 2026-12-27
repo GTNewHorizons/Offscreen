@@ -4,7 +4,7 @@ import javax.annotation.Nullable;
 
 import com.sbancuz.offscreen.Offscreen;
 
-/** Runs code inside several scopes. Use a new pipeline for each run, also for a run inside another run. */
+/** Runs code inside several scopes. Don't enter a pipeline again before {@link #restore}. */
 public final class ScopePipeline implements Scope {
 
     private final Scope[] scopes;
@@ -28,7 +28,7 @@ public final class ScopePipeline implements Scope {
             }
             enteredCount = scopes.length;
         } catch (final Throwable enterFailure) {
-            enteredCount = i;
+            enteredCount = i + 1;
             unwind(enterFailure);
             throw (enterFailure instanceof RuntimeException) ? (RuntimeException) enterFailure
                 : new RuntimeException(enterFailure);

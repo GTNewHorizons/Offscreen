@@ -1,6 +1,5 @@
 package com.sbancuz.offscreen.integration.vanilla;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 
@@ -39,10 +38,5 @@ public class VanillaUI implements HostUI {
             accessor.setGuiTop((height - accessor.getYSize()) / 2);
             accessor.setGuiLeft((width - accessor.getXSize()) / 2);
         }
-    }
-
-    @Override
-    public void draw(Minecraft mc, final int mouseX, final int mouseY, float partialTicks, long now) {
-        screen.drawScreen(mouseX, mouseY, partialTicks);
     }
 }

@@ -1,9 +1,12 @@
 package com.sbancuz.offscreen.window;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Queue;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
@@ -15,10 +18,9 @@ import net.minecraft.inventory.Container;
 import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
-import com.sbancuz.offscreen.compat.ModCompat;
 import com.sbancuz.offscreen.core.Driver;
-import com.sbancuz.offscreen.integration.nei.NeiScope;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
+import com.sbancuz.offscreen.scope.ButtonScope;
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
@@ -37,10 +39,15 @@ public final class HostedStack extends ScreenPlace {
 
     private final Window window;
     private final HostedInput input;
-    private Scope nei = Scope.NOP;
+    private final Scope modScopes = ScopePipeline.of(
+        Driver.INSTANCE.modScopes.stream()
+            .map(Supplier::get)
+            .toArray(Scope[]::new));
     private final List<HostedScreen<?>> stack = new ArrayList<>();
     /** Bottom to top. */
     public final List<HostedScreen<?>> entries = Collections.unmodifiableList(stack);
+    /** The code of a running screen can still use the screen after the close. */
+    private final Queue<HostedScreen<?>> undisposed = new ArrayDeque<>();
     private @Nullable GuiScreen runningScreen;
     private @Nullable GuiScreen lastRunScreen;
     /** False for a window that hasn't had a screen yet. */
@@ -49,10 +56,6 @@ public final class HostedStack extends ScreenPlace {
     public HostedStack(final Window window, final HostedInput input) {
         this.window = window;
         this.input = input;
-        if (!ModCompat.NEI.isLoaded()) return;
-        nei = new NeiScope(
-            () -> runningScreen instanceof GuiContainer gc ? gc : null,
-            () -> Driver.INSTANCE.mainWindow.screen() instanceof GuiContainer gc ? gc : null);
     }
 
     public HostedScreen<?> top() {
@@ -108,8 +111,9 @@ public final class HostedStack extends ScreenPlace {
         if (caller.mayOpenGui) multiplexer.checkpoints.send(null).place = this;
         if (!stack.contains(hosted)) return;
         final boolean isUnchanged = shown == hosted.getGuiScreen();
-        if (shown == null || (isUnchanged && caller.closedWithoutPacket)) closeTop(!caller.closedWithoutPacket);
-        else if (!isUnchanged) applyShown(shown);
+        if (shown == null || (isUnchanged && caller.closedWithoutPacket))
+            change(!caller.closedWithoutPacket, () -> close(hosted));
+        else if (!isUnchanged) applyShown(hosted, shown);
     }
 
     private @Nullable GuiScreen runInScopes(final HostedScreen<?> hosted, final CallerScope caller,
@@ -125,10 +129,15 @@ public final class HostedStack extends ScreenPlace {
             window.getPixelWidth(),
             window.getPixelHeight());
 
+        final ButtonScope buttons = new ButtonScope(hosted, multiplexer.mainWindow.lastScreens);
+
         final GuiScreen enclosing = runningScreen;
+        final Scope enclosingModScopes = multiplexer.mainWindow.enteredModScopes;
         runningScreen = screen;
         try {
-            ScopePipeline.of(caller, globals, input, nei, hosted.scope())
+            if (enclosingModScopes != null) enclosingModScopes.restore();
+            multiplexer.mainWindow.enteredModScopes = modScopes;
+            ScopePipeline.of(caller, buttons, globals, input, modScopes)
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
                     if (lastRunScreen != screen) TextFieldHandler.resetTextInput();
@@ -139,11 +148,14 @@ public final class HostedStack extends ScreenPlace {
             Offscreen.LOG.error("[Offscreen] scoped action failed", t);
         } finally {
             runningScreen = enclosing;
+            multiplexer.mainWindow.enteredModScopes = enclosingModScopes;
+            if (enclosingModScopes != null) enclosingModScopes.enter();
+            disposeClosed();
         }
         return globals.screenAtEnd;
     }
 
-    private void applyShown(final GuiScreen shown) {
+    private void applyShown(final HostedScreen<?> hosted, final GuiScreen shown) {
         final int existing = indexOf(shown);
         if (existing >= 0) {
             change(true, () -> removeFrom(existing + 1));
@@ -154,6 +166,7 @@ public final class HostedStack extends ScreenPlace {
         final ServerContainer replacement = multiplexer.containerOf(shown);
         change(false, () -> {
             if (replaced != null && replacement != null && replaced != replacement) removeScreensOf(replaced);
+            if (hosted.isReplacedOnInit()) close(hosted);
             pushScreen(shown);
         });
     }
@@ -207,22 +220,35 @@ public final class HostedStack extends ScreenPlace {
     }
 
     private void removeFrom(final int index) {
-        while (stack.size() > index) {
-            final HostedScreen<?> closing = stack.remove(stack.size() - 1);
-            if (multiplexer.isInWorld()) runInScopes(
-                closing,
-                new CallerScope(multiplexer, Caller.GUI, this),
-                hosted -> hosted.getGuiScreen()
-                    .onGuiClosed());
-            closing.dispose();
-        }
+        while (stack.size() > index) close(top());
+    }
+
+    private void close(final HostedScreen<?> closing) {
+        if (!stack.remove(closing)) return;
+        undisposed.add(closing);
+        if (multiplexer.isInWorld()) runInScopes(
+            closing,
+            new CallerScope(multiplexer, Caller.GUI, this),
+            hosted -> hosted.getGuiScreen()
+                .onGuiClosed());
+        disposeClosed();
         if (stack.isEmpty()) isEmptied = true;
         else top().requestResize();
     }
 
+    private void disposeClosed() {
+        if (isRunning()) return;
+        while (!undisposed.isEmpty()) undisposed.remove()
+            .dispose();
+    }
+
+    public boolean isRunning() {
+        return runningScreen != null;
+    }
+
     @Override
     public void closeTop(final boolean sendsPacket) {
-        change(sendsPacket, () -> removeFrom(stack.size() - 1));
+        change(sendsPacket, () -> close(top()));
     }
 
     @Override

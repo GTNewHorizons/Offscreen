@@ -1,10 +1,14 @@
 package com.sbancuz.offscreen.window;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.function.Consumer;
 
 import javax.annotation.Nullable;
 
+import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.settings.KeyBinding;
@@ -18,6 +22,7 @@ import org.lwjglx.input.Keyboard;
 import org.lwjglx.opengl.Display;
 
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
+import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScreenScope;
 import com.sbancuz.offscreen.scope.container.Caller;
 import com.sbancuz.offscreen.scope.container.CallerScope;
@@ -34,8 +39,12 @@ public final class MainWindow extends ScreenPlace {
 
     /** The outermost scope that replaced Minecraft's GUI globals, or null. */
     public @Nullable ScreenScope borrower;
+    /** The mod scopes of the hosted window whose code runs, or null. */
+    public @Nullable Scope enteredModScopes;
     /** The container screen under a screen without a container. */
     public @Nullable GuiScreen covered;
+    /** The screen in any window that last moved the button. */
+    public final Map<GuiButton, WeakReference<GuiScreen>> lastScreens = new WeakHashMap<>();
 
     private final KeyBinding moveKey = new KeyBinding("key.offscreen.move", Keyboard.KEY_F7, "key.offscreen");
     /** The key is polled, because the screen's input handling drains the key events. */

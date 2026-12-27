@@ -113,6 +113,9 @@ public final class Renderer {
 
         GL11.glColorMask(true, true, true, false);
 
+        // ModularUI2 disables the depth test after a screen of the main window. The back of a player model covers the
+        // front when the test is disabled
+        GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glDisable(GL11.GL_BLEND);
         GL11.glDisable(GL11.GL_LIGHTING);
         GL11.glEnable(GL11.GL_TEXTURE_2D);
