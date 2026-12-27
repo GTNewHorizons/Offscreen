@@ -14,11 +14,12 @@ import java.util.stream.Collectors;
 
 import javax.annotation.Nullable;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.ItemStack;
 
 import com.sbancuz.offscreen.Offscreen;
-import com.sbancuz.offscreen.mixins.early.GuiContainerAccessor;
 import com.sbancuz.offscreen.mixins.late.BookmarkPanelAccessor;
 import com.sbancuz.offscreen.mixins.late.ItemPanelsAccessor;
 import com.sbancuz.offscreen.mixins.late.LayoutManagerAccessor;
@@ -52,6 +53,9 @@ public final class NeiScope implements Scope {
     private static final Field managerField;
     private static final Map<SearchField, NeiScope> searchFieldScopes = Collections
         .synchronizedMap(new WeakHashMap<>());
+    private static final Ctx MAIN_WINDOW = new Ctx();
+    /** Null while NEI has the panels of the main window. */
+    private static @Nullable NeiScope live;
 
     static {
         try {
@@ -73,8 +77,9 @@ public final class NeiScope implements Scope {
     private final Supplier<GuiContainer> containerSupplier;
     private final Supplier<GuiContainer> mainWindowContainer;
     private final Ctx own = new Ctx();
-    private final Ctx saved = new Ctx();
-    private int enteredCount = 0;
+    private @Nullable GuiContainer container;
+    /** The scopes before the runs that haven't returned. */
+    private final List<Enclosing> enclosing = new ArrayList<>();
     /**
      * Filters the items for this window's search off the game thread, as NEI's own {@code ItemList.updateFilter} does
      * for the main window; a change while it runs restarts it. The result waits in {@link #filteredItems} for the next
@@ -106,8 +111,8 @@ public final class NeiScope implements Scope {
         this.containerSupplier = containerSupplier;
         this.mainWindowContainer = mainWindowContainer;
 
+        final Ctx saved = new Ctx();
         saved.capture();
-        saved.manager = NEIController.manager;
 
         BookmarkPanel originalBookmarkPanel = saved.bookmarkPanel;
         final BookmarkStorage originalStorage = ((BookmarkPanelAccessor) originalBookmarkPanel).getStorage();
@@ -130,7 +135,6 @@ public final class NeiScope implements Scope {
         }
 
         saved.apply();
-        NEIController.manager = saved.manager;
 
         searchFieldScopes.put(own.searchField, this);
         filterTask.restart();
@@ -141,59 +145,65 @@ public final class NeiScope implements Scope {
 
     @Override
     public void enter() {
-        if (enteredCount++ > 0) return;
-
-        saved.capture();
-        saved.manager = NEIController.manager;
-        saved.captureViewState();
-
-        final GuiContainer container = containerSupplier.get();
-        if (container != null) {
-            own.manager = getManager(container);
-        }
-
-        NEIController.manager = own.manager;
-        own.apply();
-        own.applyViewState();
+        enclosing.add(new Enclosing(live, live == null ? null : live.container));
+        switchTo(this);
         LayoutManager.bookmarkPanel.update();
 
-        if (container != null) {
-            final GuiContainerAccessor accessor = (GuiContainerAccessor) container;
-            final int savedLeft = accessor.getGuiLeft();
-            if (savedLeft < 82) {
-                accessor.setGuiLeft(82);
-            }
-            LayoutManager.layout(container);
-            accessor.setGuiLeft(savedLeft);
+        final ArrayList<ItemStack> filtered = filteredItems.getAndSet(null);
+        if (filtered != null) {
+            own.itemPanel.getGrid()
+                .setItems(filtered);
+            own.itemPanel.realItems = filtered;
         }
+        showPanelsOn(containerSupplier.get());
 
         if (!LayoutManager.itemsLoaded) {
             ItemList.loadItems.restart();
         }
+    }
 
-        final ArrayList<ItemStack> filtered = filteredItems.getAndSet(null);
-        if (filtered != null) showItems(filtered);
+    private void switchTo(@Nullable final NeiScope next) {
+        if (next == live) return;
+        final Ctx previous = live == null ? MAIN_WINDOW : live.own;
+        final Ctx loaded = next == null ? MAIN_WINDOW : next.own;
+        live = next;
+
+        previous.capture();
+        previous.captureViewState();
+        loaded.apply();
+        loaded.applyViewState();
+        if (next == null) MAIN_WINDOW.clear();
+    }
+
+    private void showPanelsOn(@Nullable final GuiContainer shown) {
+        container = shown;
+        NEIController.manager = shown == null ? null : getManager(shown);
+        layOut(shown);
+    }
+
+    private void layOut(@Nullable final GuiContainer container) {
+        // the manager is null until `setWorldAndResolution()`. `LayoutManager.layout()` throws before that call
+        if (container == null || getManager(container) == null) return;
+
+        final Minecraft mc = Minecraft.getMinecraft();
+        final GuiScreen current = mc.currentScreen;
+        mc.currentScreen = container;
+        try {
+            LayoutManager.layout(container);
+        } finally {
+            mc.currentScreen = current;
+        }
     }
 
     @Override
     public void restore() {
-        if (--enteredCount > 0) return;
-        if (enteredCount < 0) {
-            enteredCount = 0;
-            return;
-        }
+        final Enclosing outside = enclosing.remove(enclosing.size() - 1);
+        switchTo(outside.scope);
+        container = null;
 
-        own.capture();
-        own.captureViewState();
-        saved.apply();
-        saved.applyViewState();
-        NEIController.manager = saved.manager;
-
-        // NEI highlights the wrong slot if the main window resizes the bookmark panel itself
-        final GuiContainer mainContainer = mainWindowContainer.get();
-        if (mainContainer != null) saved.bookmarkPanel.resize(mainContainer);
-        saved.manager = null;
-        saved.clear();
+        // the bookmark panels share a grid, and the slot highlight uses the grid before the next `renderObjects()`
+        if (outside.scope == null) layOut(mainWindowContainer.get());
+        else outside.scope.showPanelsOn(outside.container);
     }
 
     public static boolean isOffscreenSearchField(SearchField field) {
@@ -207,16 +217,7 @@ public final class NeiScope implements Scope {
         }
     }
 
-    private void showItems(final ArrayList<ItemStack> result) {
-        own.itemPanel.getGrid()
-            .setItems(result);
-        own.itemPanel.realItems = result;
-        final GuiContainer container = containerSupplier.get();
-        if (container != null) {
-            own.itemPanel.getGrid()
-                .refresh(container);
-        }
-    }
+    private record Enclosing(@Nullable NeiScope scope, @Nullable GuiContainer container) {}
 
     private static final class InertItemZoom extends ItemZoom {
 
@@ -297,6 +298,7 @@ public final class NeiScope implements Scope {
         }
 
         public void capture() {
+            this.manager = NEIController.manager;
             this.itemPanel = ItemPanelsAccessor.getItemPanel();
             this.bookmarkPanel = LayoutManager.bookmarkPanel;
             this.dropDown = LayoutManager.dropDown;
@@ -319,6 +321,7 @@ public final class NeiScope implements Scope {
         }
 
         public void apply() {
+            NEIController.manager = this.manager;
             ItemPanelsAccessor.setItemPanel(this.itemPanel);
             ItemPanelsAccessor.setBookmarkPanel(this.bookmarkPanel);
             LayoutManager.itemPanel = this.itemPanel;

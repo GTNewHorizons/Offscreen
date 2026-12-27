@@ -39,6 +39,8 @@ public class Mui2UI implements HostUI {
 
     @Override
     public void update() {
+        if (wrapper.width <= 0) return;
+        wrapper.updateScreen();
         screen.getContext()
             .tick();
         screen.onUpdate();
