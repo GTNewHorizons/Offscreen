@@ -19,6 +19,7 @@ import com.sbancuz.offscreen.api.HostUI;
 import com.sbancuz.offscreen.api.UIRegistry;
 import com.sbancuz.offscreen.compat.ModCompat;
 import com.sbancuz.offscreen.core.Driver;
+import com.sbancuz.offscreen.integration.chromatictooltips.TooltipScope;
 import com.sbancuz.offscreen.integration.nei.NeiScope;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
 import com.sbancuz.offscreen.scope.Scope;
@@ -40,6 +41,7 @@ public final class HostedStack extends ScreenPlace {
     private final Window window;
     private final HostedInput input;
     private Scope nei = Scope.NOP;
+    private Scope tooltip = Scope.NOP;
     private final List<HostedScreen<?>> stack = new ArrayList<>();
     /** Bottom to top. */
     public final List<HostedScreen<?>> entries = Collections.unmodifiableList(stack);
@@ -53,6 +55,7 @@ public final class HostedStack extends ScreenPlace {
     public HostedStack(final Window window, final HostedInput input) {
         this.window = window;
         this.input = input;
+        if (ModCompat.CHROMATIC_TOOLTIPS.isLoaded()) tooltip = new TooltipScope();
         if (!ModCompat.NEI.isLoaded()) return;
         nei = new NeiScope(
             () -> runningScreen instanceof GuiContainer gc ? gc : null,
@@ -133,7 +136,7 @@ public final class HostedStack extends ScreenPlace {
         final GuiScreen enclosing = runningScreen;
         runningScreen = screen;
         try {
-            ScopePipeline.of(caller, globals, input, nei, hosted.scope())
+            ScopePipeline.of(caller, globals, input, nei, tooltip, hosted.scope())
                 .run(() -> {
                     // lwjgl3ify does the same at a screen change of the main window
                     if (lastRunScreen != screen) TextFieldHandler.resetTextInput();

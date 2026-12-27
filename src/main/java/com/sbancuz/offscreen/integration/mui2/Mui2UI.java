@@ -3,7 +3,6 @@ package com.sbancuz.offscreen.integration.mui2;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 
-import com.cleanroommc.modularui.screen.ClientScreenHandler;
 import com.cleanroommc.modularui.screen.GuiContainerWrapper;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.screen.ModularScreen;
@@ -56,14 +55,10 @@ public class Mui2UI implements HostUI {
         return wrapper;
     }
 
-    /** MUI2 takes the pointer from its context, which the main window updates before drawing too. */
+    /** The screen is drawn in ModularUI2's handler of {@code DrawScreenEvent.Pre}. */
     @Override
     public void draw(Minecraft mc, final int mouseX, final int mouseY, float partialTicks, long now) {
-        screen.getContext()
-            .updateState(Math.max(mouseX, 0), Math.max(mouseY, 0), partialTicks);
-        screen.getContext()
-            .reset();
-        ClientScreenHandler.drawScreen(screen, wrapper, mouseX, mouseY, partialTicks);
+        HostUI.super.draw(mc, Math.max(mouseX, 0), Math.max(mouseY, 0), partialTicks, now);
         screen.onFrameUpdate();
     }
 

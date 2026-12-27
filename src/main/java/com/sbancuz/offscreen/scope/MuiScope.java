@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import javax.annotation.Nullable;
+
 import com.cleanroommc.modularui.api.IMuiScreen;
 import com.cleanroommc.modularui.screen.ModularScreen;
 import com.sbancuz.offscreen.mixins.late.ClientScreenHandlerAccessor;
@@ -24,13 +26,14 @@ public final class MuiScope implements Scope {
         }
     }
 
-    private final ModularScreen screen;
+    /** Null for a screen of another GUI library. */
+    private final @Nullable ModularScreen screen;
     private ModularScreen savedCurrentScreen;
     private IMuiScreen savedLastMui;
     private List<SavedList<?>> savedLists;
     private int savedStencilValue;
 
-    public MuiScope(final ModularScreen screen) {
+    public MuiScope(@Nullable final ModularScreen screen) {
         this.screen = screen;
     }
 
@@ -47,9 +50,10 @@ public final class MuiScope implements Scope {
             new SavedList<>(StencilAccessor.offscreen$getStencilShapes()));
 
         for (final SavedList<?> list : savedLists) list.live.clear();
-        muiStack.add(screen.getScreenWrapper());
+        final IMuiScreen wrapper = screen == null ? null : screen.getScreenWrapper();
+        if (wrapper != null) muiStack.add(wrapper);
         ClientScreenHandlerAccessor.setCurrentScreenMui(screen);
-        ClientScreenHandlerAccessor.setLastMui(screen.getScreenWrapper());
+        ClientScreenHandlerAccessor.setLastMui(wrapper);
         StencilAccessor.offscreen$setStencilValue(0);
     }
 

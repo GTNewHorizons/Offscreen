@@ -9,6 +9,7 @@ import cpw.mods.fml.common.Loader;
  */
 public enum ModCompat {
 
+    CHROMATIC_TOOLTIPS("chromatictooltips"),
     MODULAR_UI2("modularui2"),
     NEI("NotEnoughItems");
 
