@@ -52,6 +52,11 @@ public final class HostedScreen<T extends HostUI> {
         screen.onResize(width, height);
     }
 
+    public boolean isDisposed() {
+        final boolean isOpened = width >= 0;
+        return isOpened && screen.isDisposed();
+    }
+
     public void dispose() {
         screen.dispose();
     }

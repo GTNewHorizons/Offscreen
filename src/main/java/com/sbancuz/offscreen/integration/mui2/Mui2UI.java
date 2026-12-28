@@ -44,6 +44,12 @@ public class Mui2UI implements HostUI {
     }
 
     @Override
+    public boolean isDisposed() {
+        return screen.getPanelManager()
+            .isDisposed();
+    }
+
+    @Override
     public GuiScreen getGuiScreen() {
         return wrapper;
     }

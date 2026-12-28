@@ -1,4 +1,8 @@
 // Add any additional repositories for your dependencies here.
 
 repositories {
+    maven {
+        url = 'https://jitpack.io'
+        content { includeGroup('com.github.Shigure-Ruiseki') }
+    }
 }

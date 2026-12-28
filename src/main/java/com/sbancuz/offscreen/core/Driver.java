@@ -71,6 +71,7 @@ public class Driver {
     public void trackWindow(final Window window) {
         if (windows.containsKey(window.getId())) return;
         windows.put(window.getId(), window);
+        ServerContainerMultiplexer.INSTANCE.takeOver();
     }
 
     public void removeWindow(final Window window) {

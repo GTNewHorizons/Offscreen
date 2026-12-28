@@ -81,7 +81,7 @@ public final class OutboundPackets {
             multiplexer.checkpoints.waitForContents(multiplexer.active(), () -> {});
     }
 
-    private boolean isWorldUse(final Packet packet) {
+    public boolean isWorldUse(final Packet packet) {
         if (packet instanceof C08PacketPlayerBlockPlacement) return true;
         if (packet instanceof C02PacketUseEntity c) return c.func_149565_c() == C02PacketUseEntity.Action.INTERACT;
         return packet instanceof C0BPacketEntityAction c && c.func_149513_d() == OPEN_MOUNT_INVENTORY;

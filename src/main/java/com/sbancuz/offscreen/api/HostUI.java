@@ -5,12 +5,16 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraftforge.client.event.GuiScreenEvent.DrawScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
 
-/** A hosted window calls {@link HostUI} to draw, update, and resize a screen. */
+/** A hosted window calls {@link HostUI} to draw, update, and resize a screen. The window closes a disposed screen. */
 public interface HostUI {
 
     default void update() {}
 
     void dispose();
+
+    default boolean isDisposed() {
+        return false;
+    }
 
     default void onResize(final int width, final int height) {}
 

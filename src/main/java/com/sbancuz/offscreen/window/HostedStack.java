@@ -111,6 +111,10 @@ public final class HostedStack extends ScreenPlace {
     boolean runAndCheck(final Consumer<HostedScreen<?>> action) {
         if (stack.isEmpty() || !multiplexer.isInWorld()) return false;
         final HostedScreen<?> hosted = top();
+        if (hosted.isDisposed()) {
+            closeTop(true);
+            return false;
+        }
         final CallerScope caller = new CallerScope(multiplexer, Caller.GUI, this);
         final RunResult result = runInScopes(hosted, caller, action);
         try {
@@ -246,7 +250,8 @@ public final class HostedStack extends ScreenPlace {
     private void close(final HostedScreen<?> closing) {
         if (!stack.remove(closing)) return;
         undisposed.add(closing);
-        if (multiplexer.isInWorld()) runInScopes(
+        // the layout of a disposed ModularUI2 screen throws when `NeiScope` is entered
+        if (multiplexer.isInWorld() && !closing.isDisposed()) runInScopes(
             closing,
             new CallerScope(multiplexer, Caller.GUI, this),
             hosted -> hosted.getGuiScreen()
