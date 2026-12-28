@@ -16,6 +16,7 @@ import net.minecraft.network.play.client.C02PacketUseEntity;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C09PacketHeldItemChange;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
+import net.minecraft.network.play.server.S23PacketBlockChange;
 import net.minecraft.tileentity.TileEntity;
 
 /**
@@ -71,6 +72,17 @@ public final class OpeningUse {
             return c.func_149576_c() == o.func_149576_c() && c.func_149571_d() == o.func_149571_d()
                 && c.func_149570_e() == o.func_149570_e();
         return packet.getClass() == other.packet.getClass();
+    }
+
+    public boolean isAnsweredBy(final S23PacketBlockChange change) {
+        return isOnBlock() && packet instanceof C08PacketPlayerBlockPlacement c
+            && c.func_149576_c() == change.func_148879_d()
+            && c.func_149571_d() == change.func_148878_e()
+            && c.func_149570_e() == change.func_148877_f();
+    }
+
+    public boolean isOnBlock() {
+        return packet instanceof C08PacketPlayerBlockPlacement c && c.func_149568_f() != FACE_IN_AIR;
     }
 
     /** Returns the type of the target, or null when the client doesn't have the chunk or the entity. */

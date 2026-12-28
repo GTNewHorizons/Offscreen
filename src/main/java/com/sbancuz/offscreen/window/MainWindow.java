@@ -82,12 +82,13 @@ public final class MainWindow extends ScreenPlace {
         final boolean isMoving = isMovePending;
         isMovePending = false;
         if (isMoving && moveToNewWindow()) return;
-        runAsGui(() -> multiplexer.gatedInput.handleInput(this, original));
+        if (multiplexer.isTracking()) runAsGui(() -> multiplexer.gatedInput.handleInput(this, original));
+        else original.run();
     }
 
     /** A paused container is a snapshot, so the screen isn't updated. */
     public void onUpdateScreen(final GuiScreen screen, final Runnable original) {
-        if (isForeign(screen)) original.run();
+        if (isForeign(screen) || !multiplexer.isTracking()) original.run();
         else if (receivesInput()) runAsGui(original);
     }
 
@@ -113,6 +114,7 @@ public final class MainWindow extends ScreenPlace {
     }
 
     private boolean moveToNewWindow() {
+        multiplexer.takeOver();
         final boolean isUntracked = multiplexer.hasGivenUp() && mc.currentScreen instanceof GuiContainer;
         final boolean isAllowed = gatingContainer() == null || ContainerProtocolConfig.allowMovingInventories;
         if (isUntracked || !isAllowed) {

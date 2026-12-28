@@ -27,6 +27,7 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.server.S01PacketJoinGame;
+import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
@@ -65,7 +66,7 @@ public final class ServerContainerMultiplexer {
     private static final int MAX_RESETS = 4;
 
     public final Minecraft mc = Minecraft.getMinecraft();
-    public final GatedViewInput gatedInput = new GatedViewInput(this);
+    public GatedViewInput gatedInput = new GatedViewInput(this);
     public final GatedViewOverlay overlay = new GatedViewOverlay(this);
     private final OutboundPackets outbound = new OutboundPackets(this);
     @Getter
@@ -101,6 +102,8 @@ public final class ServerContainerMultiplexer {
     public boolean asksAgain;
     @Getter
     private int resets;
+    private ContainerOpenRecorder openRecorder = new ContainerOpenRecorder();
+    private boolean hasTakenOver;
     /** The client has one container until the next join. */
     @Getter
     private boolean hasGivenUp;
@@ -140,7 +143,10 @@ public final class ServerContainerMultiplexer {
         }
 
         final CallerScope scope = callerScope.screenScope();
-        if (scope.caller == Caller.MAIN_SCREEN_CHANGE) vanilla.accept(incoming);
+        if (!hasTakenOver && scope.place == mainWindow) {
+            if (incoming == null) openRecorder.screen = null;
+            vanilla.accept(incoming);
+        } else if (scope.caller == Caller.MAIN_SCREEN_CHANGE) vanilla.accept(incoming);
         else if (handledPacket != null && scope.caller == Caller.PACKET_HANDLER) handledPacket.show(incoming);
         else scope.place.onDisplayRequested(incoming, vanilla);
     }
@@ -169,12 +175,21 @@ public final class ServerContainerMultiplexer {
             new InboundPacket(this, packet).handle(handler);
         } else {
             handler.run();
+            if (!isInWorld() || hasTakenOver) return;
+            // a rejected click locks the inventory on the server, also after `takeOver()`
+            if (packet instanceof S32PacketConfirmTransaction c)
+                checkpoints.onConfirmTransaction(c.func_148889_c(), c.func_148890_d(), c.func_148888_e());
+            openRecorder.onReceived(packet);
         }
     }
 
     public void onOutboundPacket(final Packet packet, final Runnable send) {
-        if (isTracking()) outbound.route(packet, send);
-        else send.run();
+        if (isTracking()) {
+            outbound.route(packet, send);
+            return;
+        }
+        send.run();
+        if (isInWorld() && isMainThread() && outbound.isWorldUse(packet)) openRecorder.recordUse(packet);
     }
 
     public boolean allowsClick(final int windowId) {
@@ -228,8 +243,8 @@ public final class ServerContainerMultiplexer {
         return joined && mc.thePlayer != null && mc.theWorld != null;
     }
 
-    private boolean isTracking() {
-        return isInWorld() && !hasGivenUp;
+    public boolean isTracking() {
+        return isInWorld() && hasTakenOver;
     }
 
     public boolean isIdle() {
@@ -254,7 +269,7 @@ public final class ServerContainerMultiplexer {
     }
 
     public @Nullable ServerContainer containerOf(@Nullable final GuiScreen screen) {
-        if (playerInventory == null || hasGivenUp) return null;
+        if (!hasTakenOver) return null;
         if (screen instanceof GuiContainerCreative) return playerInventory;
         if (screen instanceof GuiContainer gc) return containerOf(gc.inventorySlots);
         return null;
@@ -361,6 +376,7 @@ public final class ServerContainerMultiplexer {
 
     /** Call when the open container may have changed without an S2D or an S2E. */
     public void checkOpenContainer() {
+        if (!isTracking()) return;
         if (handledPacket != null) handledPacket.checksOpenContainer = true;
         else if (checkpoints.awaited != null) asksAgain = true;
         else proveOpenContainer(() -> {});
@@ -437,12 +453,32 @@ public final class ServerContainerMultiplexer {
     }
 
     public void openInWindow(final Supplier<Window> window, final Runnable trigger) {
-        if (!isTracking()) return;
+        if (!takeOver()) return;
         runWhenIdle(() -> switchTo(playerInventory, true, isReached -> {
             if (!isReached) return;
             runAsMultiplexer(trigger);
             proveOpenContainer(() -> {}).newWindow = window;
         }));
+    }
+
+    /** Call before a second window has a screen. Returns false outside a world and after {@link #giveUp}. */
+    public boolean takeOver() {
+        if (isTracking()) return true;
+        if (!isInWorld() || hasGivenUp) return false;
+        hasTakenOver = true;
+        usePlayerInventory();
+        final GuiContainer opened = openRecorder.screen;
+        if (opened != null) {
+            active = new ServerContainer(opened.inventorySlots, adapterOf(opened), openRecorder.openedBy);
+            openedContainers.put(opened.inventorySlots, active);
+            if (containerOf(mainWindow.screen()) == null) mainWindow.covered = opened;
+        }
+
+        checkpoints.send(null);
+        // a click on the inventory doesn't get an S32 while another container is open
+        if (active.isPlayerInventory()) proveOpenContainer(() -> {});
+        else checkpoints.waitForContents(active, () -> { if (checkpoints.barrierSupported) checkOpenContainer(); });
+        return true;
     }
 
     public void runWhenIdle(final Runnable action) {
@@ -556,9 +592,6 @@ public final class ServerContainerMultiplexer {
     private void onJoin() {
         forgetEverything();
         joined = true;
-        usePlayerInventory();
-        checkpoints.send(null);
-        proveOpenContainer(() -> {});
     }
 
     private void usePlayerInventory() {
@@ -601,14 +634,21 @@ public final class ServerContainerMultiplexer {
         joined = false;
         abandonSwitch();
         Driver.INSTANCE.closeAll();
+        stopTracking();
+        hasGivenUp = false;
+    }
+
+    private void stopTracking() {
+        hasTakenOver = false;
+        openRecorder = new ContainerOpenRecorder();
         mainWindow.covered = null;
         openedContainers.clear();
         whenIdle.clear();
-
         checkpoints = new ServerCheckpoints(this);
+        gatedInput = new GatedViewInput(this);
+
         isReleased = false;
         asksAgain = false;
-        hasGivenUp = false;
         hasAskedAgain = false;
         resets = 0;
         stalls = 0;
@@ -621,13 +661,19 @@ public final class ServerContainerMultiplexer {
             return;
         }
 
-        if (!hasGivenUp) {
+        if (hasTakenOver) {
             if (isPlayerDead()) onDeath();
             else isDead = false;
             recoverIfStalled();
             closeUnshown();
+            if (canHandBack()) stopTracking();
         }
         mainWindow.restoreIngameFocus();
+    }
+
+    private boolean canHandBack() {
+        final boolean isPending = !isIdle() || runningSwitch != null || checkpoints.oldest() != null;
+        return !isPending && openedContainers.isEmpty() && Driver.INSTANCE.getWindowCount() == 0;
     }
 
     private void recoverIfStalled() {
@@ -665,11 +711,7 @@ public final class ServerContainerMultiplexer {
     private void giveUp() {
         LOG.error("gaveUp active={}: the server's open container is unknown", active);
         closeEverything();
-        whenIdle.clear();
-        checkpoints = new ServerCheckpoints(this);
-        active = playerInventory;
-        isReleased = false;
-        asksAgain = false;
+        stopTracking();
         hasGivenUp = true;
         warnPlayer("offscreen.chat.gave_up");
     }
