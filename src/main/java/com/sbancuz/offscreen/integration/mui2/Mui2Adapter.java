@@ -18,6 +18,7 @@ import com.cleanroommc.modularui.network.packets.PacketSyncHandler;
 import com.cleanroommc.modularui.network.packets.ReopenGuiPacket;
 import com.cleanroommc.modularui.network.packets.SyncConfig;
 import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.screen.PanelManager;
 import com.cleanroommc.modularui.value.sync.ModularSyncManager;
 import com.cleanroommc.modularui.widgets.slot.ModularCraftingSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
@@ -121,7 +122,11 @@ public final class Mui2Adapter implements ContainerAdapter {
     @Override
     public void onContainerClosed(final ServerContainer c) {
         final int networkId = networkIdOf(c);
-        if (networkId != NO_NETWORK_ID) clientNetwork().offscreen$deactivate(networkId, true);
+        if (networkId == NO_NETWORK_ID) return;
+        final PanelManager panels = ((ModularContainer) c.clientContainer).getScreen()
+            .getPanelManager();
+        if (panels.isClosed()) panels.dispose();
+        clientNetwork().offscreen$deactivate(networkId, true);
     }
 
     private int networkIdOf(final ServerContainer c) {
