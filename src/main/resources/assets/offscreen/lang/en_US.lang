@@ -1,4 +1,3 @@
-offscreen.container.status.unknown=Server state unknown - click to retry
 offscreen.container.status.busy=Busy...
 offscreen.container.status.snapshot=Snapshot - click to activate  [refresh]
 offscreen.container.status.paused=Paused - cannot be reopened from here
@@ -11,6 +10,8 @@ offscreen.container.hint.not_reopened=The server did not reopen it
 offscreen.container.hint.held_item_left=Held item left in the inventory
 offscreen.container.hint.refresh_would_lose=Refresh would pause the active GUI for good
 
+offscreen.chat.gave_up=Offscreen: the server doesn't answer, so several open inventories are off until you rejoin.
+offscreen.chat.barrier_gave_up=Offscreen: the server stopped answering, so a fallback is on until the game restarts.
 offscreen.chat.moving_inventories_disabled=Moving inventories into another window is disabled in the Mod Config, enable it at your own risk!
 
 key.offscreen=Offscreen

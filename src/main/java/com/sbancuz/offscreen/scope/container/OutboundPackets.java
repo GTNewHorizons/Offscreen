@@ -7,7 +7,6 @@ import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.client.C11PacketEnchantItem;
-import net.minecraft.network.play.client.C14PacketTabComplete;
 import net.minecraft.network.play.client.C17PacketCustomPayload;
 
 import com.sbancuz.offscreen.scope.container.ContainerAdapter.PayloadEffect;
@@ -31,9 +30,6 @@ public final class OutboundPackets {
         if (scope.caller == Caller.CLOSE_LOGIC) return;
         if (scope.caller == Caller.MULTIPLEXER) {
             send.run();
-        } else if (packet instanceof C14PacketTabComplete) {
-            multiplexer.checkpoints.recordPlayerPacket(packet);
-            send.run();
         } else if (packet instanceof C0EPacketClickWindow || packet instanceof C11PacketEnchantItem) {
             routeClick(packet, scope, send);
         } else if (packet instanceof C0DPacketCloseWindow) {
@@ -56,7 +52,7 @@ public final class OutboundPackets {
             return;
         }
 
-        if (packet instanceof C0EPacketClickWindow) multiplexer.checkpoints.recordPlayerPacket(packet);
+        if (packet instanceof C0EPacketClickWindow c) multiplexer.checkpoints.recordPlayerClick(c);
         scope.mayOpenGui = true;
         send.run();
     }

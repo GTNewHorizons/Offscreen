@@ -28,7 +28,6 @@ import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S31PacketWindowProperty;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
-import net.minecraft.network.play.server.S3APacketTabComplete;
 
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
@@ -106,7 +105,10 @@ public final class InboundPacket {
      * click.
      */
     private boolean isAnswerOrClose() {
-        if (packet instanceof S3APacketTabComplete) return multiplexer.checkpoints.onTabComplete();
+        if (packet instanceof BarrierAnswer answer) {
+            multiplexer.checkpoints.onBarrierAnswer(answer);
+            return true;
+        }
         if (packet instanceof S32PacketConfirmTransaction s) {
             return multiplexer.checkpoints
                 .onConfirmTransaction(s.func_148889_c(), s.func_148890_d(), s.func_148888_e());

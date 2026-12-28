@@ -11,16 +11,15 @@ import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
-import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
 import net.minecraftforge.client.event.GuiScreenEvent;
-import net.minecraftforge.common.MinecraftForge;
 
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.opengl.Display;
 
+import com.sbancuz.offscreen.ClientProxy;
 import com.sbancuz.offscreen.config.ContainerProtocolConfig;
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScreenScope;
@@ -28,7 +27,6 @@ import com.sbancuz.offscreen.scope.container.Caller;
 import com.sbancuz.offscreen.scope.container.CallerScope;
 import com.sbancuz.offscreen.scope.container.ServerContainer;
 
-import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
@@ -46,18 +44,12 @@ public final class MainWindow extends ScreenPlace {
     /** The screen in any window that last moved the button. */
     public final Map<GuiButton, WeakReference<GuiScreen>> lastScreens = new WeakHashMap<>();
 
-    private final KeyBinding moveKey = new KeyBinding("key.offscreen.move", Keyboard.KEY_F7, "key.offscreen");
     /** The key is polled, because the screen's input handling drains the key events. */
     private boolean wasMoveKeyDown, isMovePending;
     private boolean hadScreen, wasInactive;
 
-    public void register() {
-        ClientRegistry.registerKeyBinding(moveKey);
-        MinecraftForge.EVENT_BUS.register(this);
-    }
-
     public boolean isMoveKey(final int keyCode) {
-        return keyCode == moveKey.getKeyCode();
+        return keyCode == ClientProxy.moveKey.getKeyCode();
     }
 
     @Override
@@ -112,7 +104,7 @@ public final class MainWindow extends ScreenPlace {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onDrawScreenPost(final GuiScreenEvent.DrawScreenEvent.Post event) {
         if (isForeign(event.gui)) return;
-        final int key = moveKey.getKeyCode();
+        final int key = ClientProxy.moveKey.getKeyCode();
         final boolean isDown = Display.isActive() && key > 0 && Keyboard.isKeyDown(key);
         isMovePending |= isDown && !wasMoveKeyDown;
         wasMoveKeyDown = isDown;
@@ -120,7 +112,9 @@ public final class MainWindow extends ScreenPlace {
     }
 
     private boolean moveToNewWindow() {
-        if (gatingContainer() != null && !ContainerProtocolConfig.allowMovingInventories) {
+        final boolean isUntracked = multiplexer.hasGivenUp() && mc.currentScreen instanceof GuiContainer;
+        final boolean isAllowed = gatingContainer() == null || ContainerProtocolConfig.allowMovingInventories;
+        if (isUntracked || !isAllowed) {
             final IChatComponent refusal = new ChatComponentTranslation("offscreen.chat.moving_inventories_disabled");
             refusal.getChatStyle()
                 .setColor(EnumChatFormatting.RED);

@@ -4,16 +4,15 @@ import javax.annotation.Nullable;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
-import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.inventory.Slot;
 
 import org.lwjglx.input.Keyboard;
 import org.lwjglx.input.Mouse;
 
+import com.sbancuz.offscreen.ClientProxy;
 import com.sbancuz.offscreen.mixins.early.GuiContainerAccessor;
 import com.sbancuz.offscreen.window.ScreenPlace;
 
-import cpw.mods.fml.client.registry.ClientRegistry;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
 /**
@@ -30,15 +29,10 @@ public final class GatedViewInput {
 
     private final ServerContainerMultiplexer multiplexer;
     private final Minecraft mc = Minecraft.getMinecraft();
-    private final KeyBinding refreshKey = new KeyBinding("key.offscreen.refresh", Keyboard.KEY_F6, "key.offscreen");
     private @Nullable HeldPress heldPress;
 
     public GatedViewInput(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
-    }
-
-    public void register() {
-        ClientRegistry.registerKeyBinding(refreshKey);
     }
 
     public void handleInput(final ScreenPlace place, final Runnable original) {
@@ -91,10 +85,6 @@ public final class GatedViewInput {
         final ServerContainer c = place.gatingContainer();
         final boolean isOnBadge = isPress && multiplexer.overlay.isOnBadge(c, x, y);
         if (!isPress) return;
-        if (multiplexer.isDegraded()) {
-            multiplexer.reset();
-            return;
-        }
         if (isOnBadge) {
             refresh(c);
             return;
@@ -110,7 +100,7 @@ public final class GatedViewInput {
         final int key = Keyboard.getEventKey();
         if (key == Keyboard.KEY_ESCAPE || key == mc.gameSettings.keyBindInventory.getKeyCode())
             multiplexer.onCloseScreen(true);
-        else if (key == refreshKey.getKeyCode()) refresh(place.gatingContainer());
+        else if (key == ClientProxy.refreshKey.getKeyCode()) refresh(place.gatingContainer());
     }
 
     /**

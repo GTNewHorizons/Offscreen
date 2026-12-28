@@ -17,8 +17,8 @@ public final class Checkpoint {
 
     public final int windowId;
     public final short transactionId;
-    /** A C14 is part of the checkpoint. A vanilla server answers a C14 in any state. */
-    public final boolean hasBarrier;
+    /** The text of the C14 after the click, or null. A C14 gets an S3A from a vanilla server in any state. */
+    public @Nullable String barrierText;
     public final boolean sentByPlayer;
 
     public Consumer<Boolean> onReached = accepted -> {};
@@ -33,17 +33,16 @@ public final class Checkpoint {
 
     public @Nullable OpeningUse use;
     /**
-     * The server opened a container before the answer. A server with an open container ignores clicks on the inventory.
+     * A click on the inventory doesn't get an S32 while a container is open, or between the rejection of a click and
+     * the client's C0F.
      */
     public boolean isAnswerLost;
     public @Nullable ScreenPlace place;
     public @Nullable Supplier<Window> newWindow;
 
-    public Checkpoint(@Nullable final C0EPacketClickWindow click, final boolean hasBarrier,
-        final boolean sentByPlayer) {
+    public Checkpoint(@Nullable final C0EPacketClickWindow click, final boolean sentByPlayer) {
         this.windowId = click == null ? NO_WINDOW : click.func_149548_c();
         this.transactionId = click == null ? 0 : click.func_149547_f();
-        this.hasBarrier = hasBarrier;
         this.sentByPlayer = sentByPlayer;
     }
 
