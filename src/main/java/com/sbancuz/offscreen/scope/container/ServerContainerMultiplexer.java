@@ -27,6 +27,9 @@ import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.server.S01PacketJoinGame;
+import net.minecraft.util.ChatComponentTranslation;
+import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.util.IChatComponent;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -40,6 +43,9 @@ import com.sbancuz.offscreen.window.MainWindow;
 import com.sbancuz.offscreen.window.ScreenPlace;
 import com.sbancuz.offscreen.window.Window;
 
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
+import io.netty.channel.ChannelPipeline;
 import lombok.Getter;
 import lombok.experimental.Accessors;
 
@@ -80,6 +86,10 @@ public final class ServerContainerMultiplexer {
     private final Map<Container, ServerContainer> openedContainers = new IdentityHashMap<>();
     private final Set<Container> closeLogicRan = Collections.newSetFromMap(new WeakHashMap<>());
 
+    /** The answer to a barrier was lost. The barrier stays off until the game restarts. */
+    public boolean barrierGaveUp;
+    /** The texts of two barriers differ, also after a second join on one connection. */
+    public int sentBarriers;
     public ServerCheckpoints checkpoints = new ServerCheckpoints(this);
     @Getter
     private @Nullable ContainerSwitch runningSwitch;
@@ -91,13 +101,15 @@ public final class ServerContainerMultiplexer {
     public boolean asksAgain;
     @Getter
     private int resets;
-    /** The open container is unknown, because {@link #MAX_RESETS} resets failed. */
+    /** The client has one container until the next join. */
     @Getter
-    private boolean isDegraded;
+    private boolean hasGivenUp;
+    private boolean hasAskedAgain;
     private final Queue<Runnable> whenIdle = new ArrayDeque<>();
 
     private boolean gotPackets;
-    private int stalledTicks;
+    private int stalledTicks, stalls;
+    private @Nullable Checkpoint lastOldest;
 
     private ServerContainerMultiplexer() {}
 
@@ -106,7 +118,15 @@ public final class ServerContainerMultiplexer {
         mainThread = Thread.currentThread();
         callerScope = new CallerScope(this, Caller.GAME, main);
         otherThreadScope = new CallerScope(this, Caller.OTHER_THREAD, main);
-        gatedInput.register();
+    }
+
+    @SubscribeEvent
+    public void onConnectedToServer(final FMLNetworkEvent.ClientConnectedToServerEvent event) {
+        final ChannelPipeline pipeline = event.manager.channel()
+            .pipeline();
+        if (pipeline.get(ServerConnectionHandler.NAME) != null) return;
+        // other mods add handlers between FML's handler and the game
+        pipeline.addBefore("fml:packet_handler", ServerConnectionHandler.NAME, new ServerConnectionHandler());
     }
 
     public void registerAdapter(final ContainerAdapter adapter) {
@@ -127,7 +147,7 @@ public final class ServerContainerMultiplexer {
 
     /** Returns false when vanilla has to handle the call. */
     public boolean onCloseScreen(final boolean sendsPacket) {
-        if (!isInWorld() || !isMainThread()) return false;
+        if (!isTracking() || !isMainThread()) return false;
         if (isPlayerDead()) {
             onDeath();
             mainWindow.changeScreen(null);
@@ -145,7 +165,7 @@ public final class ServerContainerMultiplexer {
         if (packet instanceof S01PacketJoinGame) {
             handler.run();
             onJoin();
-        } else if (isInWorld() && !InboundPacket.WORLD_PACKETS.contains(packet.getClass())) {
+        } else if (isTracking() && !InboundPacket.WORLD_PACKETS.contains(packet.getClass())) {
             new InboundPacket(this, packet).handle(handler);
         } else {
             handler.run();
@@ -153,24 +173,24 @@ public final class ServerContainerMultiplexer {
     }
 
     public void onOutboundPacket(final Packet packet, final Runnable send) {
-        if (isInWorld()) outbound.route(packet, send);
+        if (isTracking()) outbound.route(packet, send);
         else send.run();
     }
 
     public boolean allowsClick(final int windowId) {
-        return !isInWorld() || outbound.allowsClick(windowId);
+        return !isTracking() || outbound.allowsClick(windowId);
     }
 
     public boolean allowsClientCloseLogic(final Container c) {
         // a paused container isn't closed
-        return !isInWorld() || (containerOf(c) == null && !closeLogicRan.contains(c));
+        return !isTracking() || (containerOf(c) == null && !closeLogicRan.contains(c));
     }
 
     /**
      * Returns true to cancel the action. The action runs after a switch to the inventory, if the key is still pressed.
      */
     public boolean onWorldUse(final boolean isMountKey) {
-        if (!isInWorld() || !isMainThread()) return false;
+        if (!isTracking() || !isMainThread()) return false;
         if (isIdle() && active.isPlayerInventory() && cursorStack() == null) return false;
         switchTo(playerInventory, true, isReached -> {
             if (!isReached) return;
@@ -208,8 +228,12 @@ public final class ServerContainerMultiplexer {
         return joined && mc.thePlayer != null && mc.theWorld != null;
     }
 
+    private boolean isTracking() {
+        return isInWorld() && !hasGivenUp;
+    }
+
     public boolean isIdle() {
-        return joined && !isDegraded && checkpoints.awaited == null;
+        return joined && checkpoints.awaited == null;
     }
 
     private boolean isReopening() {
@@ -230,7 +254,7 @@ public final class ServerContainerMultiplexer {
     }
 
     public @Nullable ServerContainer containerOf(@Nullable final GuiScreen screen) {
-        if (playerInventory == null) return null;
+        if (playerInventory == null || hasGivenUp) return null;
         if (screen instanceof GuiContainerCreative) return playerInventory;
         if (screen instanceof GuiContainer gc) return containerOf(gc.inventorySlots);
         return null;
@@ -291,7 +315,7 @@ public final class ServerContainerMultiplexer {
         hasProof = true;
         close(closed);
 
-        if (isReleased || isDegraded) {
+        if (isReleased) {
             asksAgain = true;
             return;
         }
@@ -314,12 +338,19 @@ public final class ServerContainerMultiplexer {
         // a missing answer to the click on the inventory means that the former container is still open
         final boolean isUnchanged = !isReleased && !active.isPlayerInventory();
         if (!hasProof && !isUnchanged) {
-            tryReset();
+            if (hasAskedAgain) {
+                tryReset();
+                return;
+            }
+            hasAskedAgain = true;
+            proveOpenContainer(next);
             return;
         }
 
         isReleased = false;
         resets = 0;
+        stalls = 0;
+        hasAskedAgain = false;
         if (asksAgain) {
             asksAgain = false;
             proveOpenContainer(next);
@@ -331,7 +362,7 @@ public final class ServerContainerMultiplexer {
     /** Call when the open container may have changed without an S2D or an S2E. */
     public void checkOpenContainer() {
         if (handledPacket != null) handledPacket.checksOpenContainer = true;
-        else if (checkpoints.awaited != null || isDegraded) asksAgain = true;
+        else if (checkpoints.awaited != null) asksAgain = true;
         else proveOpenContainer(() -> {});
     }
 
@@ -347,7 +378,6 @@ public final class ServerContainerMultiplexer {
         if (ContainerProtocolConfig.debugLog) LOG.warn("reset active={}", active, new Throwable());
         else LOG.warn("reset active={}", active);
         resets = 0;
-        isDegraded = false;
         tryReset();
     }
 
@@ -355,10 +385,13 @@ public final class ServerContainerMultiplexer {
         abandonSwitch();
         asksAgain = false;
         if (++resets > MAX_RESETS) {
-            LOG.error("reset.failed attempts={}: the server's open container is unknown", MAX_RESETS);
-            isDegraded = true;
-            checkpoints.awaited = null;
-            return;
+            LOG.warn("reset.failed attempts={}", MAX_RESETS);
+            if (!checkpoints.barrierSupported) {
+                giveUp();
+                return;
+            }
+            turnOffBarrier();
+            resets = 1;
         }
 
         send(new C0DPacketCloseWindow(active.windowId));
@@ -404,7 +437,7 @@ public final class ServerContainerMultiplexer {
     }
 
     public void openInWindow(final Supplier<Window> window, final Runnable trigger) {
-        if (!isInWorld() || isDegraded) return;
+        if (!isTracking()) return;
         runWhenIdle(() -> switchTo(playerInventory, true, isReached -> {
             if (!isReached) return;
             runAsMultiplexer(trigger);
@@ -430,7 +463,7 @@ public final class ServerContainerMultiplexer {
     }
 
     public void onScreenClosed(final ServerContainer c, final boolean sendsPacket) {
-        if (!isInWorld()) return;
+        if (!isTracking()) return;
         if (c == active && c.isPlayerInventory()) {
             if (isIdle()) closePlayerInventory(sendsPacket);
         } else if (c == active && !sendsPacket) {
@@ -575,8 +608,10 @@ public final class ServerContainerMultiplexer {
         checkpoints = new ServerCheckpoints(this);
         isReleased = false;
         asksAgain = false;
-        isDegraded = false;
+        hasGivenUp = false;
+        hasAskedAgain = false;
         resets = 0;
+        stalls = 0;
         isDead = false;
     }
 
@@ -586,21 +621,63 @@ public final class ServerContainerMultiplexer {
             return;
         }
 
-        if (isPlayerDead()) onDeath();
-        else isDead = false;
-        resetIfStalled();
-        closeUnshown();
+        if (!hasGivenUp) {
+            if (isPlayerDead()) onDeath();
+            else isDead = false;
+            recoverIfStalled();
+            closeUnshown();
+        }
         mainWindow.restoreIngameFocus();
     }
 
-    /** When the server ignores C14s, an answer can be lost. An early reset is harmless. */
-    private void resetIfStalled() {
-        final boolean isWatched = isDegraded || !checkpoints.barrierConfirmed;
+    private void recoverIfStalled() {
         final boolean isRunning = gotPackets && !mc.isGamePaused();
         gotPackets = false;
         // a switch is refused while a click is unanswered
-        final boolean isWaiting = !isIdle() || checkpoints.hasUnansweredAction();
-        if (!isWaiting || !isWatched) stalledTicks = 0;
-        else if (isRunning && ++stalledTicks >= ContainerProtocolConfig.watchdogTicks) reset();
+        final boolean isWaiting = !isIdle() || (!checkpoints.barrierConfirmed && checkpoints.hasUnansweredAction());
+        final Checkpoint oldest = checkpoints.oldest();
+        if (!isWaiting || oldest != lastOldest) stalledTicks = 0;
+        lastOldest = oldest;
+        if (!isWaiting || !isRunning) return;
+
+        stalledTicks++;
+        if (stalledTicks < ContainerProtocolConfig.watchdogTicks) return;
+        LOG.warn("stalled ticks={} active={}", stalledTicks, active);
+        stalledTicks = 0;
+        stalls++;
+        // a reset can drop the cursor stack
+        if (stalls == 1 && checkpoints.repeatBarrier()) return;
+        if (stalls > 2) {
+            giveUp();
+            return;
+        }
+        if (checkpoints.barrierSupported) turnOffBarrier();
+        reset();
+    }
+
+    private void turnOffBarrier() {
+        barrierGaveUp = true;
+        checkpoints.barrierSupported = false;
+        checkpoints.barrierConfirmed = false;
+        warnPlayer("offscreen.chat.barrier_gave_up");
+    }
+
+    private void giveUp() {
+        LOG.error("gaveUp active={}: the server's open container is unknown", active);
+        closeEverything();
+        whenIdle.clear();
+        checkpoints = new ServerCheckpoints(this);
+        active = playerInventory;
+        isReleased = false;
+        asksAgain = false;
+        hasGivenUp = true;
+        warnPlayer("offscreen.chat.gave_up");
+    }
+
+    private void warnPlayer(final String translationKey) {
+        final IChatComponent notice = new ChatComponentTranslation(translationKey);
+        notice.getChatStyle()
+            .setColor(EnumChatFormatting.YELLOW);
+        mc.thePlayer.addChatMessage(notice);
     }
 }

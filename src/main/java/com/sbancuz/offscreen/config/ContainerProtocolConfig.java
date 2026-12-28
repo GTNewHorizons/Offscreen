@@ -28,7 +28,7 @@ public class ContainerProtocolConfig {
     @Config.DefaultBoolean(true)
     public static boolean refill = true;
 
-    @Config.Comment("Client ticks without progress before a reset, used until the server has answered a barrier")
+    @Config.Comment("Client ticks to wait for the server's answer before each recovery step: ask again, reset, allow one container")
     @Config.DefaultInt(200)
     @Config.RangeInt(min = 20, max = 6000)
     public static int watchdogTicks = 200;

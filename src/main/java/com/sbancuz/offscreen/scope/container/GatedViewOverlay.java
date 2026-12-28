@@ -55,7 +55,6 @@ public final class GatedViewOverlay {
     }
 
     private String badgeLabel(final ServerContainer c) {
-        if (multiplexer.isDegraded()) return StatCollector.translateToLocal("offscreen.container.status.unknown");
         final ContainerSwitch running = multiplexer.runningSwitch();
         if (c == multiplexer.active() || (running != null && running.target == c))
             return StatCollector.translateToLocal("offscreen.container.status.busy");
@@ -69,9 +68,7 @@ public final class GatedViewOverlay {
         Gui.drawRect(0, 0, width, height, 0x60101018);
         Gui.drawRect(2, 2, 10 + fr.getStringWidth(label), 14, 0xC0000000);
 
-        int color = 0xFFD080;
-        if (multiplexer.isDegraded()) color = 0xFF5555;
-        fr.drawStringWithShadow(label, 6, 4, color);
+        fr.drawStringWithShadow(label, 6, 4, 0xFFD080);
     }
 
     private void drawHint(final OverlayHint hint, final int width) {

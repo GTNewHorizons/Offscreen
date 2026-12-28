@@ -8,7 +8,6 @@ import javax.annotation.Nullable;
 
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
-import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.client.C0FPacketConfirmTransaction;
 import net.minecraft.network.play.client.C14PacketTabComplete;
@@ -23,20 +22,25 @@ import com.sbancuz.offscreen.window.Window;
  */
 public final class ServerCheckpoints {
 
-    private static final String BARRIER_TEXT = "~offscreen:barrier";
+    public static final String BARRIER_PREFIX = "~offscreen:barrier";
 
     private final ServerContainerMultiplexer multiplexer;
     /** The checkpoints are in send order. Other threads add the player's packets. */
     private final Queue<Checkpoint> unanswered = new ConcurrentLinkedQueue<>();
     public volatile @Nullable Checkpoint awaited;
     /** False when the server ignores a C14. The S32 for the click of a checkpoint is then the answer. */
-    public boolean barrierSupported = ContainerProtocolConfig.barrier;
+    public boolean barrierSupported;
     public boolean barrierConfirmed;
     /** Transaction ids of rejected clicks on the inventory, or 0. The server ignores later clicks until a C0F. */
     private short lastRejected, lastRefill;
 
     public ServerCheckpoints(final ServerContainerMultiplexer multiplexer) {
         this.multiplexer = multiplexer;
+        this.barrierSupported = ContainerProtocolConfig.barrier && !multiplexer.barrierGaveUp;
+    }
+
+    public @Nullable Checkpoint oldest() {
+        return unanswered.peek();
     }
 
     /**
@@ -76,7 +80,7 @@ public final class ServerCheckpoints {
     }
 
     public boolean hasUnansweredAction() {
-        for (final Checkpoint c : unanswered) if (c.mayOpenGui() || (c.sentByPlayer && !c.hasBarrier)) return true;
+        for (final Checkpoint c : unanswered) if (c.mayOpenGui() || c.sentByPlayer) return true;
         return false;
     }
 
@@ -84,16 +88,15 @@ public final class ServerCheckpoints {
     public void recordUse(final OpeningUse use) {
         // a pressed use key repeats, and a C14 for each use could trip a server's spam limit
         final C0EPacketClickWindow click = clickOutside(multiplexer.playerInventory(), null);
-        final Checkpoint checkpoint = new Checkpoint(click, false, false);
+        final Checkpoint checkpoint = new Checkpoint(click, false);
         checkpoint.use = use;
         unanswered.add(checkpoint);
         unlockInventory();
         multiplexer.send(click);
     }
 
-    public void recordPlayerPacket(final Packet packet) {
-        final C0EPacketClickWindow click = packet instanceof C0EPacketClickWindow c ? c : null;
-        unanswered.add(new Checkpoint(click, click == null, true));
+    public void recordPlayerClick(final C0EPacketClickWindow click) {
+        unanswered.add(new Checkpoint(click, true));
     }
 
     /**
@@ -103,7 +106,7 @@ public final class ServerCheckpoints {
     public Checkpoint send(@Nullable final C0EPacketClickWindow click) {
         C0EPacketClickWindow answeredClick = click;
         if (click == null && !barrierSupported) answeredClick = clickOutside(multiplexer.active(), null);
-        final Checkpoint checkpoint = new Checkpoint(answeredClick, barrierSupported, false);
+        final Checkpoint checkpoint = new Checkpoint(answeredClick, false);
         unanswered.add(checkpoint);
 
         if (answeredClick != null) {
@@ -112,8 +115,23 @@ public final class ServerCheckpoints {
             // after a rejected click, the server ignores clicks on the window until the client confirms
             confirm(checkpoint.windowId, checkpoint.transactionId);
         }
-        if (barrierSupported) multiplexer.send(new C14PacketTabComplete(BARRIER_TEXT));
+        if (barrierSupported) sendBarrier(checkpoint);
         return checkpoint;
+    }
+
+    private void sendBarrier(final Checkpoint checkpoint) {
+        checkpoint.barrierText = BARRIER_PREFIX + ++multiplexer.sentBarriers;
+        multiplexer.send(new C14PacketTabComplete(checkpoint.barrierText));
+    }
+
+    /**
+     * Repeats the barrier of the awaited checkpoint, and doesn't change anything on the server. Returns false when the
+     * checkpoint doesn't have a barrier.
+     */
+    public boolean repeatBarrier() {
+        if (awaited == null || awaited.barrierText == null) return false;
+        sendBarrier(awaited);
+        return true;
     }
 
     /** {@code Container.slotClick()} ignores a drop-key click outside the GUI. */
@@ -142,18 +160,20 @@ public final class ServerCheckpoints {
                 answered = c;
                 break;
             }
-            skippedBarrier |= c.hasBarrier && !c.sentByPlayer;
+            skippedBarrier |= c.barrierText != null;
         }
 
         if (answered == null) return false;
         if (skippedBarrier && barrierSupported) {
             barrierSupported = false;
+            barrierConfirmed = false;
             ServerContainerMultiplexer.LOG.warn("barrier.unsupported: a watchdog recovers from lost answers instead");
         }
 
         if (windowId == 0) multiplexer.onInventoryOpen();
         answered.accepted = accepted;
-        if (answered.hasBarrier && barrierSupported) return true;
+        if (!accepted && answered.sentByPlayer) for (final Checkpoint c : unanswered) c.isAnswerLost = true;
+        if (answered.barrierText != null && barrierSupported) return true;
         removeUntil(answered);
         // the contents follow a rejection
         if (!accepted) answered.endsWithContents = true;
@@ -161,16 +181,15 @@ public final class ServerCheckpoints {
         return !answered.sentByPlayer;
     }
 
-    /** Returns false for the answer to a tab-complete of the player. */
-    public boolean onTabComplete() {
+    public void onBarrierAnswer(final BarrierAnswer answer) {
         for (final Checkpoint c : unanswered) {
-            if (!c.hasBarrier) continue;
-            barrierConfirmed = true;
+            if (!answer.barrierText.equals(c.barrierText)) continue;
+            // the barrier stays off after a late answer
+            barrierConfirmed = barrierSupported;
             removeUntil(c);
             if (c == awaited) finish(c);
-            return !c.sentByPlayer;
+            return;
         }
-        return false;
     }
 
     /** The server sends an S2F for the cursor after the contents of a container. */
