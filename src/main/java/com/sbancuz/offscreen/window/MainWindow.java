@@ -25,6 +25,7 @@ import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScreenScope;
 import com.sbancuz.offscreen.scope.container.Caller;
 import com.sbancuz.offscreen.scope.container.CallerScope;
+import com.sbancuz.offscreen.scope.container.ContainerAdapter;
 import com.sbancuz.offscreen.scope.container.ServerContainer;
 
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -143,8 +144,7 @@ public final class MainWindow extends ScreenPlace {
     }
 
     private void moveTo(final Window window, final GuiScreen screen) {
-        multiplexer.adapterOf(screen)
-            .detachFromMainWindow(screen);
+        for (final ContainerAdapter adapter : multiplexer.adapters()) adapter.detachFromMainWindow(screen);
         window.stack()
             .pushScreen(screen);
     }
