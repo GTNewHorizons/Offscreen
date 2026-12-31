@@ -6,7 +6,7 @@ Minecraft 1.7.10 client-only mod. Open any GUI screens in their own OS windows.
 
 - lwjgl3ify
 - GTNHLib
-- Angelica 2.2.29 or newer
+- Angelica 2.3.0 or newer
 
 ## Supports
 
@@ -23,7 +23,7 @@ Container GUIs (chests, machines, the inventory) work in any window, several at 
 container open per player, so one of them is live and the others are dimmed snapshots: click a snapshot to make
 it the live one, or press F6 over it to refresh its contents.
 
-Set the windows' frame rate limits and VSync in Options > Video Settings > Offscreen Windows.
+Set the windows' frame rate limits and VSync in Options > Video Settings > Mods.
 
 ## API
 
@@ -69,7 +69,7 @@ window.addObserver(new WindowObserver() {
 
 - `enter` and `restore` surround every action of the hosted screen.
 - `onInputHandled` runs after the screen handled the input of a client tick. A drawn frame doesn't mean that.
-- `onFrameReady` runs only after a successful draw, before presentation. `readPixels()` returns the frame as ARGB pixels from the top left, with both OpenGL and SDL GPU. It waits for the GPU, so don't call it every frame.
+- `onFrameReady` runs only after a successful draw, before presentation. `readPixels()` returns the frame as ARGB pixels from the top left, on every renderer. It waits for the GPU, so don't call it every frame.
 - `onGuiError` receives the errors that Offscreen catches from the screen.
 - `onClosed` runs once the window is destroyed.
 

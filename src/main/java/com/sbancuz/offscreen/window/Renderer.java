@@ -2,7 +2,6 @@ package com.sbancuz.offscreen.window;
 
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
-import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
@@ -17,11 +16,7 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 
-import com.gtnewhorizons.angelica.glsm.GLStateManager;
-import com.gtnewhorizons.angelica.glsm.states.ColorMask;
-import com.sbancuz.offscreen.Offscreen;
 import com.sbancuz.offscreen.api.WindowFrame;
-import com.sbancuz.offscreen.config.OffscreenConfig;
 import com.sbancuz.offscreen.mixins.early.MinecraftAccessor;
 
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
@@ -29,19 +24,16 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 @Lwjgl3Aware
 public final class Renderer implements WindowFrame {
 
-    private int targetFps = OffscreenConfig.focusedFps;
-    private long frameNanos = TimeUnit.SECONDS.toNanos(1) / targetFps;
-    private long nextFrameNanos = System.nanoTime();
-
-    private final int colorInternalFormat;
-
-    private final WindowFramebuffer target = new WindowFramebuffer();
-    private long targetGeneration;
+    /**
+     * {@code Minecraft.getFramebuffer()} returns it while the window is drawn. NEI and other mods bind Minecraft's
+     * framebuffer again after drawing to a texture.
+     */
+    private Framebuffer target;
 
     private Framebuffer savedFramebuffer;
     private int savedFbo;
     private final float[] savedClearColor = new float[4];
-    private final ColorMask savedColorMask = new ColorMask();
+    private final ByteBuffer savedColorMask = BufferUtils.createByteBuffer(4);
 
     private float clearR = 0.08f;
     private float clearG = 0.09f;
@@ -49,27 +41,6 @@ public final class Renderer implements WindowFrame {
     private float clearA = 1f;
 
     private @Nullable Runnable background;
-
-    public Renderer(final int colorInternalFormat) {
-        this.colorInternalFormat = colorInternalFormat;
-    }
-
-    public boolean isTimeToRender() {
-        return System.nanoTime() - nextFrameNanos >= 0;
-    }
-
-    public void scheduleNextFrame() {
-        final long now = System.nanoTime();
-        // `now + frameNanos` would drop about every second frame when the main window runs at the target rate
-        nextFrameNanos = now - nextFrameNanos > frameNanos ? now : nextFrameNanos + frameNanos;
-    }
-
-    public void setTargetFps(final int fps) {
-        if (targetFps == fps) return;
-        targetFps = fps;
-        frameNanos = TimeUnit.SECONDS.toNanos(1) / fps;
-        nextFrameNanos = System.nanoTime();
-    }
 
     public void setClearColor(final float r, final float g, final float b, final float a) {
         clearR = r;
@@ -94,12 +65,14 @@ public final class Renderer implements WindowFrame {
     public void beginFrame(final int width, final int height, final int guiWidth, final int guiHeight) {
         final Minecraft mc = Minecraft.getMinecraft();
         savedFramebuffer = mc.getFramebuffer();
-        ((MinecraftAccessor) mc).setFramebuffer(target);
         savedFbo = GL11.glGetInteger(EXTFramebufferObject.GL_FRAMEBUFFER_BINDING_EXT);
         GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, savedClearColor);
-        // Angelica before 2.2.60 doesn't redirect GL11.glGetBooleanv(), and the raw call crashes on SDL GPU
-        savedColorMask.set(GLStateManager.ctx().colorMask);
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, savedColorMask);
         try {
+            if (target == null) target = new Framebuffer(width, height, true);
+            else if (target.framebufferWidth != width || target.framebufferHeight != height)
+                target.createBindFramebuffer(width, height);
+            ((MinecraftAccessor) mc).setFramebuffer(target);
             setUpTarget(width, height, guiWidth, guiHeight);
         } catch (final RuntimeException | Error e) {
             restoreMcState();
@@ -140,35 +113,20 @@ public final class Renderer implements WindowFrame {
     }
 
     public void endFrame(final Minecraft mc) {
-        resetAlpha();
         restoreMcState();
         GL11.glViewport(0, 0, mc.displayWidth, mc.displayHeight);
         mc.entityRenderer.setupOverlayRendering();
     }
 
-    /** Blending in a GUI changes the alpha of the window. */
-    private void resetAlpha() {
-        // NEI's cached item grid is invisible when the alpha is masked for the whole frame. The alpha of the grid's
-        // texture is 0 then, and the alpha test discards each pixel
-        bindTarget();
-        GL11.glColorMask(false, false, false, true);
-        GL11.glClearColor(clearR, clearG, clearB, clearA);
-        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
-    }
-
     private void restoreMcState() {
         ((MinecraftAccessor) Minecraft.getMinecraft()).setFramebuffer(savedFramebuffer);
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, savedFbo);
-        GL11.glColorMask(savedColorMask.red, savedColorMask.green, savedColorMask.blue, savedColorMask.alpha);
+        GL11.glColorMask(
+            savedColorMask.get(0) != 0,
+            savedColorMask.get(1) != 0,
+            savedColorMask.get(2) != 0,
+            savedColorMask.get(3) != 0);
         GL11.glClearColor(savedClearColor[0], savedClearColor[1], savedClearColor[2], savedClearColor[3]);
-    }
-
-    public boolean hasTarget() {
-        return target.framebufferObject >= 0;
-    }
-
-    public int framebuffer() {
-        return target.framebufferObject;
     }
 
     public int colorTexture() {
@@ -215,76 +173,7 @@ public final class Renderer implements WindowFrame {
         return pixels;
     }
 
-    public long targetGeneration() {
-        return targetGeneration;
-    }
-
-    public boolean ensureCorrectSize(int width, int height) {
-        if (target.framebufferWidth == width && target.framebufferHeight == height && hasTarget()) return true;
-        resetGLContext();
-
-        target.framebufferWidth = target.framebufferTextureWidth = width;
-        target.framebufferHeight = target.framebufferTextureHeight = height;
-
-        final int fboToRestore = GL11.glGetInteger(EXTFramebufferObject.GL_FRAMEBUFFER_BINDING_EXT);
-        target.framebufferTexture = GL11.glGenTextures();
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, target.framebufferTexture);
-        GL11.glTexImage2D(
-            GL11.GL_TEXTURE_2D,
-            0,
-            colorInternalFormat,
-            width,
-            height,
-            0,
-            GL12.GL_BGRA,
-            GL11.GL_UNSIGNED_BYTE,
-            (ByteBuffer) null);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
-
-        target.framebufferObject = GL30.glGenFramebuffers();
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, target.framebufferObject);
-        GL30.glFramebufferTexture2D(
-            GL30.GL_FRAMEBUFFER,
-            GL30.GL_COLOR_ATTACHMENT0,
-            GL11.GL_TEXTURE_2D,
-            target.framebufferTexture,
-            0);
-        target.depthBuffer = GL30.glGenRenderbuffers();
-        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, target.depthBuffer);
-        GL30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH24_STENCIL8, width, height);
-        GL30.glFramebufferRenderbuffer(
-            GL30.GL_FRAMEBUFFER,
-            GL30.GL_DEPTH_STENCIL_ATTACHMENT,
-            GL30.GL_RENDERBUFFER,
-            target.depthBuffer);
-        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0);
-
-        final int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
-        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
-            Offscreen.LOG.error("[Offscreen] offscreen framebuffer incomplete: {}", status);
-            resetGLContext();
-            return false;
-        }
-
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboToRestore);
-        return true;
-    }
-
-    public void resetGLContext() {
-        targetGeneration++;
-        if (target.framebufferObject >= 0) {
-            GL30.glDeleteFramebuffers(target.framebufferObject);
-            target.framebufferObject = -1;
-        }
-        if (target.framebufferTexture >= 0) {
-            GL11.glDeleteTextures(target.framebufferTexture);
-            target.framebufferTexture = -1;
-        }
-        if (target.depthBuffer >= 0) {
-            GL30.glDeleteRenderbuffers(target.depthBuffer);
-            target.depthBuffer = -1;
-        }
+    public void dispose() {
+        if (target != null) target.deleteFramebuffer();
     }
 }

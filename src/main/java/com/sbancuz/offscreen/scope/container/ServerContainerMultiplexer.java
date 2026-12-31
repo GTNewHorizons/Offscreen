@@ -705,7 +705,7 @@ public final class ServerContainerMultiplexer {
         barrierGaveUp = true;
         checkpoints.barrierSupported = false;
         checkpoints.barrierConfirmed = false;
-        warnPlayer("offscreen.chat.barrier_gave_up");
+        tellPlayer("offscreen.chat.barrier_gave_up", EnumChatFormatting.YELLOW);
     }
 
     private void giveUp() {
@@ -713,13 +713,13 @@ public final class ServerContainerMultiplexer {
         closeEverything();
         stopTracking();
         hasGivenUp = true;
-        warnPlayer("offscreen.chat.gave_up");
+        tellPlayer("offscreen.chat.gave_up", EnumChatFormatting.YELLOW);
     }
 
-    private void warnPlayer(final String translationKey) {
+    public void tellPlayer(final String translationKey, final EnumChatFormatting color) {
         final IChatComponent notice = new ChatComponentTranslation(translationKey);
         notice.getChatStyle()
-            .setColor(EnumChatFormatting.YELLOW);
+            .setColor(color);
         mc.thePlayer.addChatMessage(notice);
     }
 }
