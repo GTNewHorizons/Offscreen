@@ -1,11 +1,10 @@
 package com.sbancuz.offscreen.integration.nei;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -15,6 +14,7 @@ import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.item.ItemStack;
 
 import com.sbancuz.offscreen.Offscreen;
@@ -22,14 +22,13 @@ import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.mixins.late.BookmarkPanelAccessor;
 import com.sbancuz.offscreen.mixins.late.ItemPanelsAccessor;
 import com.sbancuz.offscreen.mixins.late.LayoutManagerAccessor;
-import com.sbancuz.offscreen.scope.Scope;
+import com.sbancuz.offscreen.scope.DisposableScope;
 
 import codechicken.nei.BookmarkPanel;
 import codechicken.nei.Button;
 import codechicken.nei.ButtonCycled;
 import codechicken.nei.FastTransferManager;
 import codechicken.nei.ItemList;
-import codechicken.nei.ItemList.ItemsLoadedCallback;
 import codechicken.nei.ItemPanel;
 import codechicken.nei.ItemQuantityField;
 import codechicken.nei.ItemZoom;
@@ -47,13 +46,20 @@ import codechicken.nei.bookmark.BookmarkStorage;
 import codechicken.nei.guihook.GuiContainerManager;
 import lombok.NoArgsConstructor;
 
-public final class NeiScope implements Scope {
+public final class NeiScope implements DisposableScope {
 
-    private static final Map<SearchField, NeiScope> SEARCH_FIELD_SCOPES = Collections
-        .synchronizedMap(new WeakHashMap<>());
+    private static final Map<SearchField, NeiScope> SEARCH_FIELD_SCOPES = new ConcurrentHashMap<>();
+    private static @Nullable NeiScope entered;
 
+    static {
+        ItemList.loadCallbacks.add(
+            () -> SEARCH_FIELD_SCOPES.values()
+                .forEach(scope -> scope.filterTask.restart()));
+    }
+
+    private final List<Framebuffer> gridCaches = new ArrayList<>();
     private final Ctx own = new Ctx();
-    private Ctx mainWindow;
+    private final Ctx mainWindow = new Ctx();
     /**
      * Filters the items for this window's search off the game thread, as NEI's own {@code ItemList.updateFilter} does
      * for the main window; a change while it runs restarts it. The result waits in {@link #filteredItems} for the next
@@ -63,7 +69,6 @@ public final class NeiScope implements Scope {
 
         @Override
         public void execute() {
-            if (!ItemList.loadFinished) return;
             final ItemFilter filter = own.searchField.getFilter();
             final ArrayList<ItemStack> filtered;
             try {
@@ -96,6 +101,7 @@ public final class NeiScope implements Scope {
         LayoutManagerAccessor.invokeInit();
         LayoutManager.getLayoutStyle()
             .init();
+        GuiContainerManager.inputHandlers.remove(LayoutManager.itemZoom);
         LayoutManager.itemZoom = new InertItemZoom();
 
         own.capture();
@@ -103,20 +109,22 @@ public final class NeiScope implements Scope {
         GuiContainerManager.inputHandlers.remove(own.itemZoom);
         synchronized (ItemList.itemFilterers) {
             ItemList.itemFilterers.remove(own.searchField);
+            ItemList.itemFilterers.remove(own.dropDown);
         }
 
         saved.apply();
 
         SEARCH_FIELD_SCOPES.put(own.searchField, this);
         filterTask.restart();
+    }
 
-        ItemsLoadedCallback loadCallback = filterTask::restart;
-        ItemList.loadCallbacks.add(loadCallback);
+    public static void onGridCacheCreated(Framebuffer cache) {
+        if (entered != null) entered.gridCaches.add(cache);
     }
 
     @Override
     public void enter() {
-        mainWindow = new Ctx();
+        entered = this;
         mainWindow.capture();
         mainWindow.captureViewState();
         own.apply();
@@ -155,14 +163,24 @@ public final class NeiScope implements Scope {
 
     @Override
     public void restore() {
+        entered = null;
         own.capture();
         own.captureViewState();
         mainWindow.apply();
         mainWindow.applyViewState();
-        mainWindow = null;
 
         // the bookmark panels share a grid, and the slot highlight uses the grid before the next `renderObjects()`
         layOut(Driver.INSTANCE.mainWindow.screen());
+    }
+
+    @Override
+    public void dispose() {
+        SEARCH_FIELD_SCOPES.remove(own.searchField);
+        for (final Framebuffer cache : gridCaches) {
+            cache.deleteFramebuffer();
+            // the main window can share it, and NEI creates a cache of the wrong size again
+            cache.framebufferWidth = 0;
+        }
     }
 
     public static boolean isOffscreenSearchField(SearchField field) {

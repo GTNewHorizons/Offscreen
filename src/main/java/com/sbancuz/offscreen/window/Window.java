@@ -9,6 +9,8 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.util.MathHelper;
 
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDLVideo;
@@ -141,6 +143,7 @@ public final class Window {
         if (window != 0L) MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_DestroyWindow(window); });
         sdlPtr = 0L;
         freeRing();
+        screenStack.modScopes.dispose();
     }
 
     /** The window and the framebuffer have to exist until the code of a running screen returns. */
@@ -152,7 +155,11 @@ public final class Window {
         focusState = false;
         final long window = sdlPtr;
         surface.close();
+        // deleting leaves no framebuffer bound, and something else can be drawing
+        final int boundFramebuffer = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
         renderer.dispose();
+        screenStack.modScopes.dispose();
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, boundFramebuffer);
         Driver.INSTANCE.removeWindow(this);
         MainThreadExec.runOnMainThread(() -> { SDLVideo.SDL_DestroyWindow(window); });
         freeRing();

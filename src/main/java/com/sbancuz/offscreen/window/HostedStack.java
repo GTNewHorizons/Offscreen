@@ -21,6 +21,7 @@ import com.sbancuz.offscreen.api.UIRegistry;
 import com.sbancuz.offscreen.core.Driver;
 import com.sbancuz.offscreen.integration.vanilla.VanillaUI;
 import com.sbancuz.offscreen.scope.ButtonScope;
+import com.sbancuz.offscreen.scope.DisposableScope;
 import com.sbancuz.offscreen.scope.Scope;
 import com.sbancuz.offscreen.scope.ScopePipeline;
 import com.sbancuz.offscreen.scope.ScreenScope;
@@ -39,7 +40,7 @@ public final class HostedStack extends ScreenPlace {
 
     private final Window window;
     private final HostedInput input;
-    private final Scope modScopes = ScopePipeline.of(
+    final DisposableScope modScopes = ScopePipeline.of(
         Driver.INSTANCE.modScopes.stream()
             .map(Supplier::get)
             .toArray(Scope[]::new));
