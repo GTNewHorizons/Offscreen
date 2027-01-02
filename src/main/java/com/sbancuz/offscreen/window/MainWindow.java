@@ -11,9 +11,7 @@ import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
-import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.EnumChatFormatting;
-import net.minecraft.util.IChatComponent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 
 import org.lwjglx.input.Keyboard;
@@ -117,20 +115,14 @@ public final class MainWindow extends ScreenPlace {
         multiplexer.takeOver();
         final boolean isUntracked = multiplexer.hasGivenUp() && mc.currentScreen instanceof GuiContainer;
         final boolean isAllowed = gatingContainer() == null || ContainerProtocolConfig.allowMovingInventories;
-        if (isUntracked || !isAllowed) {
-            final IChatComponent refusal = new ChatComponentTranslation("offscreen.chat.moving_inventories_disabled");
-            refusal.getChatStyle()
-                .setColor(EnumChatFormatting.RED);
-            mc.thePlayer.addChatMessage(refusal);
-            return false;
-        }
+        if (isUntracked || !isAllowed) return refuse("offscreen.chat.moving_inventories_disabled");
 
         final GuiScreen moved = mc.currentScreen;
         if (multiplexer.runningSwitch() != null) return false;
         final Window window = new Window(
             moved.getClass()
                 .getSimpleName());
-        if (!window.isOpen()) return false;
+        if (!window.isOpen()) return refuse("offscreen.chat.window_failed");
 
         final GuiScreen under = covered;
         covered = null;
@@ -143,6 +135,11 @@ public final class MainWindow extends ScreenPlace {
         if (Display.isActive() && !mc.inGameHasFocus) mc.setIngameFocus();
         restoreIngameFocus();
         return true;
+    }
+
+    private boolean refuse(final String reason) {
+        multiplexer.tellPlayer(reason, EnumChatFormatting.RED);
+        return false;
     }
 
     private void moveTo(final Window window, final GuiScreen screen) {

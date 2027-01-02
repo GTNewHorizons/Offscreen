@@ -5,7 +5,7 @@ import javax.annotation.Nullable;
 import com.sbancuz.offscreen.Offscreen;
 
 /** Runs code inside several scopes. Don't enter a pipeline again before {@link #restore}. */
-public final class ScopePipeline implements Scope {
+public final class ScopePipeline implements DisposableScope {
 
     private final Scope[] scopes;
     private int enteredCount;
@@ -38,6 +38,11 @@ public final class ScopePipeline implements Scope {
     @Override
     public void restore() {
         unwind(null);
+    }
+
+    @Override
+    public void dispose() {
+        for (final Scope scope : scopes) if (scope instanceof DisposableScope disposable) disposable.dispose();
     }
 
     private void unwind(final @Nullable Throwable enterFailureOrNull) {

@@ -43,6 +43,7 @@ public class LateMixinsLoader implements ILateMixinLoader {
         if (loadedMods.contains(ModCompat.NEI.modId())) {
             mixins.add("BookmarkPanelAccessor");
             mixins.add("ItemPanelsAccessor");
+            mixins.add("GridCacheMixin");
             mixins.add("LayoutManagerAccessor");
             mixins.add("SearchFieldMixin");
         }
