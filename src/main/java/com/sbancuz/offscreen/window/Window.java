@@ -175,22 +175,6 @@ public final class Window {
         return SDLError.SDL_GetError();
     }
 
-    /** @deprecated Angelica reads the state of the window. */
-    @Deprecated
-    public void refreshWindowState() {}
-
-    /** @deprecated Angelica presents the window. */
-    @Deprecated
-    public void onFrameSubmitted() {}
-
-    /** @deprecated {@link #destroy} releases the window. */
-    @Deprecated
-    public void releaseClosedWindow() {}
-
-    /** @deprecated Angelica waits where it has to. */
-    @Deprecated
-    public void awaitPresentation() {}
-
     public HostedStack stack() {
         return screenStack;
     }
